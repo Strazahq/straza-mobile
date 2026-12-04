@@ -61,7 +61,7 @@ It is the same gesture as approving a sign-in on your phone, except the one aski
 5. The key signs the request id, your verdict, a single-use challenge from the server and a timestamp. The server checks the signature and records the decision in its hash-chained audit log.
 6. The server lets an approved call go ahead and refuses a denied one. A call that nobody answers is denied when its time runs out.
 
-For an MCP tool call the decision screen names the MCP server and the tool, for example `okta:suspend_user`, and shows the server's redacted render of the arguments, with secrets already replaced before they reach the phone. For a shell command it shows the command. The rule that held the call and the agent's stated reason sit beside it, and the reason is marked as the agent's own unverified claim.
+For an MCP tool call the decision screen names the MCP server and the tool, for example `okta:suspend_user`, and shows the server's redacted render of the arguments, with secrets already replaced before they reach the phone. For a shell command it shows the command. The agent's stated reason sits below it, marked as the agent's own unverified claim, and the rule that held the call is in the details.
 
 ## Holds and tickets
 

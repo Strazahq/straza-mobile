@@ -3,6 +3,7 @@ package dev.straza.approver.shared.push
 import dev.straza.approver.shared.net.ApiResult
 import dev.straza.approver.shared.net.ApprovalApi
 import dev.straza.approver.shared.net.PushKind
+import dev.straza.approver.shared.ui.DeploymentSummary
 
 /**
  * The platform-free logic of the push-route lifecycle (registration, rotation,
@@ -237,6 +238,9 @@ object PushRegistrar {
 /** An installed UnifiedPush distributor app, as the picker shows it. */
 data class PushDistributor(val id: String, val label: String)
 
+/** OsAlerts is the OS answer to whether this app may show alerts. */
+enum class OsAlerts { ALLOWED, NOT_ASKED, BLOCKED }
+
 /** Everything the Notifications screen renders. Built by the platform layer. */
 data class PushSettingsUi(
     val fcm: FcmStatus,
@@ -250,11 +254,24 @@ data class PushSettingsUi(
     /** The opt-in master switch. The rest of the screen applies only when granted. */
     val consent: PushConsent = PushConsent.UNDECIDED,
     /** False on iOS: APNs is the only transport, so the screen renders the
-     *  master switch, posture and status but no picker. */
+     *  master switch and status but no picker. */
     val transportPickerAvailable: Boolean = true,
-    /** Platform posture sentence (iOS: authorization x Focus, read live),
-     *  rendered under the master switch; null = nothing to add. */
-    val postureNote: String? = null,
+    /** Whether the OS lets this app alert, read live. Only iOS sets it. */
+    val osAlerts: OsAlerts = OsAlerts.ALLOWED,
+    /** iOS: alerts are allowed but time-sensitive ones are off, so a Focus mode may hold them. */
+    val focusMayHold: Boolean = false,
+    /** iOS: why the OS issued no push token, or null. */
+    val tokenFailure: String? = null,
+    /** False where the app records no delivery, so [lastDeliveryEpochSeconds] means nothing. */
+    val tracksDeliveries: Boolean = true,
+    /** When the active deployment last took this phone's route, epoch seconds; null = not known. */
+    val lastRegisteredEpochSeconds: Long? = null,
+    /** How many deployments are paired on this phone; 0 where the screen does not count them. */
+    val pairedCount: Int = 0,
+    /** The other paired deployments whose last registration failed, in stored order. */
+    val notReached: List<DeploymentSummary> = emptyList(),
+    /** The open deployment, as the switcher names it. Only iOS sets it. */
+    val openDeployment: DeploymentSummary? = null,
 ) {
     /** False on the foss build, where the FCM row is not rendered. A play build
      *  with no Firebase configuration still renders it, disabled, with its reason. */
@@ -310,6 +327,8 @@ sealed interface PushRouteStatus {
             is ApiResult.Unauthorized -> Unreached("this pairing needs to be renewed first")
             // A 409 cannot happen on the push endpoint; treat it as transient.
             is ApiResult.AlreadyResolved -> Unreached("unexpected server answer")
+            // Nor can a 426, so it shows as a server error.
+            is ApiResult.AppOutdated -> Unreached("server error 426")
         }
     }
 }

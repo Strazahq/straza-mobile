@@ -9,6 +9,7 @@ import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
 import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.suspendCancellableCoroutine
+import platform.Foundation.NSBundle
 import platform.Foundation.NSData
 import platform.Foundation.NSError
 import platform.Foundation.NSHTTPURLResponse
@@ -60,8 +61,22 @@ class StrazaClient(
     transport = DarwinTransport(pin, timeoutSeconds),
     servers = servers,
     platform = "ios",
+    app = bundleAppBuild(),
 ) {
     constructor(payload: EnrollmentPayload) : this(payload.servers, payload.pin)
+}
+
+/**
+ * bundleAppBuild reads CFBundleShortVersionString and CFBundleVersion from the
+ * main bundle. A missing version is sent empty, and a missing or non-numeric
+ * build is sent as 0, which the server counts as older than any minimum.
+ */
+private fun bundleAppBuild(): AppBuild {
+    val info = NSBundle.mainBundle.infoDictionary
+    return AppBuild(
+        version = info?.get("CFBundleShortVersionString") as? String ?: "",
+        build = (info?.get("CFBundleVersion") as? String)?.toIntOrNull()?.takeIf { it >= 0 } ?: 0,
+    )
 }
 
 @OptIn(ExperimentalForeignApi::class)
@@ -76,6 +91,7 @@ private class DarwinTransport(
         method: String,
         body: String?,
         bearer: String?,
+        headers: Map<String, String>,
     ): HttpOutcome {
         val url = NSURL.URLWithString(server + path)
             ?: return HttpOutcome.Unreachable("malformed server URL")
@@ -96,6 +112,7 @@ private class DarwinTransport(
                     HTTPMethod = method
                     setValue("application/json", forHTTPHeaderField = "Accept")
                     bearer?.let { setValue("Bearer $it", forHTTPHeaderField = "Authorization") }
+                    headers.forEach { (name, value) -> setValue(value, forHTTPHeaderField = name) }
                     if (body != null) {
                         setValue("application/json", forHTTPHeaderField = "Content-Type")
                         HTTPBody = body.encodeToByteArray().toNSData()

@@ -20,6 +20,9 @@ enum class BackTarget {
     CancelReplace,
     StopScan,
     BackToDeployments,
+
+    /** From Activity or Settings, one step back is the To decide tab. */
+    BackToDecide,
 }
 
 /** What one system-back step does in [state], or null to leave the gesture to the system. */
@@ -29,6 +32,7 @@ fun backTarget(state: UiState): BackTarget? = when (state) {
         state.confirmRemove != null -> BackTarget.CancelRemoveDeployment
         state.pushSettings != null -> BackTarget.ClosePushSettings
         state.selected != null -> BackTarget.ClearSelectedRequest
+        state.askPushOptIn == null && state.tab != ApprovalTab.Decide -> BackTarget.BackToDecide
         else -> null
     }
     is UiState.NeedsEnrollment -> when {
@@ -54,6 +58,7 @@ fun AppActions.navigateBack(state: UiState): Boolean {
         BackTarget.ClearSelectedRequest -> select(null)
         BackTarget.CancelReplace -> cancelReplace()
         BackTarget.StopScan, BackTarget.BackToDeployments -> stopScan()
+        BackTarget.BackToDecide -> selectTab(ApprovalTab.Decide)
     }
     return true
 }

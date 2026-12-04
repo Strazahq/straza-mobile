@@ -12,8 +12,11 @@ data class RenewalNotice(val daysLeft: Int, val body: String)
 
 object RenewalNotices {
 
-    /** How long before expiry the nudge appears. */
-    const val WINDOW_SECONDS: Long = 7L * 24 * 3600
+    /**
+     * WINDOW_SECONDS is how long before expiry the nudge appears: two days,
+     * well under the server's token life, so a fresh token shows no nudge.
+     */
+    const val WINDOW_SECONDS: Long = 2L * 24 * 3600
 
     fun of(expiresAtEpochSeconds: Long?, nowEpochSeconds: Long): RenewalNotice? {
         val expiresAt = expiresAtEpochSeconds ?: return null

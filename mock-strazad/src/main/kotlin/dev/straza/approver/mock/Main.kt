@@ -22,10 +22,17 @@ fun main(args: Array<String>) {
         return
     }
     // `--token-ttl <seconds>` sets the lifetime of the tokens minted here. The
-    // default is the real server's 30 days.
+    // default is the real server's 7 days.
     val tokenTtl = flagValue(args, "--token-ttl")?.toLongOrNull()
     if ("--token-ttl" in args && (tokenTtl == null || tokenTtl <= 0)) {
         System.err.println("--token-ttl needs a positive number of seconds, e.g. --token-ttl 120")
+        kotlin.system.exitProcess(2)
+    }
+    // `--min-app-build <n>` refuses an app below build n on pending, history
+    // and decide with 426 app_outdated. 0, the default, refuses nothing.
+    val minAppBuild = flagValue(args, "--min-app-build")?.toIntOrNull()
+    if ("--min-app-build" in args && (minAppBuild == null || minAppBuild < 0)) {
+        System.err.println("--min-app-build needs a build number of 0 or more, e.g. --min-app-build 29")
         kotlin.system.exitProcess(2)
     }
     val positional = args.filterIndexed { i, a ->
@@ -49,9 +56,10 @@ fun main(args: Array<String>) {
         MockStrazad(
             keystoreFile = keystore,
             projectId = projectId ?: "prj_mock",
-            projectName = projectName,
-            initialTokenTtlSeconds = tokenTtl ?: 30L * 24 * 3600,
+            initialProjectName = projectName,
+            initialTokenTtlSeconds = tokenTtl ?: 7L * 24 * 3600,
             devControls = true,
+            initialMinAppBuild = minAppBuild ?: 0,
         ).start(port)
     } catch (e: IllegalStateException) {
         System.err.println()
@@ -127,23 +135,34 @@ fun main(args: Array<String>) {
     println("Reachable from a USB-connected phone via:  adb reverse tcp:$port tcp:$port")
     println()
     println(
-        "token ttl : ${tokenTtl ?: 30L * 24 * 3600} s" +
-            if (tokenTtl == null) " (the real server's 30 d; --token-ttl 120 to watch a renewal, --token-ttl 600000 (~7 d) for the renews-soon banner)"
-            else " (expired tokens answer 401 token_expired -> RenewNeeded; under 7 d the app shows its renews-soon banner)",
+        "token ttl : ${mock.tokenTtl()} s" +
+            if (tokenTtl == null) " (the real server's 7 d; --token-ttl 120 to watch a renewal, --token-ttl 150000 (~1.7 d) for the renews-soon banner)"
+            else " (expired tokens answer 401 token_expired -> RenewNeeded; under 2 d the app shows its renews-soon banner)",
+    )
+    println(
+        "min build : ${minAppBuild ?: 0}" +
+            if ((minAppBuild ?: 0) == 0) " (off; --min-app-build 29 refuses an app below build 29 with 426 app_outdated)"
+            else " (pending, history and decide answer 426 app_outdated to an app below it)",
     )
     println("Dev controls (from this PC, any time; never on the review deployment):")
     println("  curl -k -X POST   \"https://127.0.0.1:$port/mock/expire-tokens\"                 -> every phone's next poll: 401 token_expired (RenewNeeded)")
     println("  curl -k -X POST   \"https://127.0.0.1:$port/mock/outage?status=503&seconds=60\"  -> 503 + Retry-After: 20 on every API call for 60 s")
     println("                    (status=429 for slow-down, retry_after=0 to omit the header, seconds=0 to clear)")
     println("  curl -k -X DELETE \"https://127.0.0.1:$port/mock/outage\"                        -> back to normal")
-    println("  curl -k -X POST   \"https://127.0.0.1:$port/mock/token-ttl?seconds=2592000\"     -> tokens minted from now on live this long (pair short, switch long, Renew now -> banner must go)")
-    println("Every request is traced below as  METHOD path -> status  (no tokens or bodies).")
+    println("  curl -k -X POST   \"https://127.0.0.1:$port/mock/token-ttl?seconds=604800\"      -> tokens minted from now on live this long (pair short, switch long, Renew now -> banner must go)")
+    println("  curl -k -X POST   \"https://127.0.0.1:$port/mock/min-app-build?build=29\"      -> pending, history and decide answer 426 app_outdated below build 29 (build=0 turns it off)")
+    println("  curl -k -X POST   \"https://127.0.0.1:$port/mock/seed?tool=jira:close_issue\"  -> one more pending hold (requester=NAME, ttl=SECONDS; an hour by default;")
+    println("                    args=issue gives it arguments whose body has 13 lines, args=cut-issue a body the server cut)")
+    println("  curl -k -X POST   \"https://127.0.0.1:$port/mock/decide-token?on=false\"       -> decide answers without a token and ends none (on=true restores it)")
+    println("  curl -k -X POST   \"https://127.0.0.1:$port/mock/project-name?name=Acme%20EU\" -> renames the deployment; phones learn it from their next fresh token")
+    println("Every request is traced below as  METHOD path -> status, and an approver call also with")
+    println("its version and build headers and the mint number of its bearer (no tokens or bodies).")
     println()
     if (projectId == null) {
         println("To test the deployment switcher, start a SECOND deployment in another terminal:")
         println("  gradlew :mock-strazad:run --args=\"8444 fin-sandbox\"")
         println("  adb reverse tcp:8444 tcp:8444")
-        println("then in the app tap  + Add  and scan its QR.")
+        println("then in the app open Settings, tap Add deployment and scan its QR.")
         println()
     }
     println("Ctrl-C to stop.")
@@ -207,7 +226,7 @@ private fun runReview(args: Array<String>) {
             enrollToken = enrollToken,
             selfUsername = "reviewer",
             projectId = "prj_straza_demo",
-            projectName = "Straza Demo",
+            initialProjectName = "Straza Demo",
             publicUrl = publicUrl,
             plainHttp = true,
             reviewPage = true,

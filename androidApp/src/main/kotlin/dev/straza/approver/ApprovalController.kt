@@ -20,21 +20,24 @@ import dev.straza.approver.shared.push.PushTransport
 import dev.straza.approver.shared.push.PushTransportPref
 import dev.straza.approver.shared.flow.ActivityCsv
 import dev.straza.approver.shared.flow.ActivityScreen
+import dev.straza.approver.shared.flow.ActivitySnapshot
 import dev.straza.approver.shared.flow.ApprovalFlow
 import dev.straza.approver.shared.flow.ApprovalScreen
 import dev.straza.approver.shared.flow.Convergence
+import dev.straza.approver.shared.flow.newerStoredToken
 import dev.straza.approver.shared.flow.RenewalWriteBack
 import dev.straza.approver.shared.flow.RenewalWriteBacks
 import dev.straza.approver.shared.flow.StartupRead
 import dev.straza.approver.shared.flow.StartupReads
 import dev.straza.approver.shared.flow.StartupDecision
 import dev.straza.approver.shared.flow.DecisionOutcome
+import dev.straza.approver.shared.flow.UnconfirmedDecision
 import dev.straza.approver.shared.net.ApiResult
+import dev.straza.approver.shared.net.AppBuild
 import dev.straza.approver.shared.net.ApprovalApi
 import dev.straza.approver.shared.net.AuthRejection
 import dev.straza.approver.shared.net.PendingRequest
 import dev.straza.approver.shared.net.PushKind
-import dev.straza.approver.shared.net.ResolvedRequest
 import dev.straza.approver.shared.net.ResolvedState
 import dev.straza.approver.shared.net.StrazaClient
 import dev.straza.approver.shared.push.PushEnvelope
@@ -56,7 +59,8 @@ import dev.straza.approver.shared.security.UserAuthPolicy
 import dev.straza.approver.shared.ui.AppActions
 import dev.straza.approver.shared.ui.ApprovalTab
 import dev.straza.approver.shared.ui.UiState
-import dev.straza.approver.shared.ui.enrollmentInFlight
+import dev.straza.approver.shared.ui.keepsPairingScreen
+import dev.straza.approver.shared.ui.keyCreationFailedMessage
 import dev.straza.approver.shared.ui.ticksEverySecond
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +107,7 @@ class ApprovalController(
             thisDeviceId = enrollment?.approverDeviceId,
             tokenExpiresAtEpochSeconds = enrollment?.tokenExpiresAtEpochSeconds,
             nowEpochSeconds = nowEpochSeconds(),
+            exporting = exporting,
             // Asked on every entry into the enrolled state until answered.
             askPushOptIn = if (PushPrefs.shouldAsk(pushStore.read().consent, enrolled = true)) {
                 buildPushSettings()
@@ -113,6 +118,9 @@ class ApprovalController(
     private val appContext = context.applicationContext
     private val store = SecureStore(PlatformContext(appContext))
     private val pushStore = PushRouteStore(appContext)
+
+    /** This build's version name and code, sent with every call by every client built here. */
+    private val appBuild = AppBuild(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
 
     private var enrollment: Enrollment? = null
     private var flow: ApprovalFlow? = null
@@ -142,6 +150,16 @@ class ApprovalController(
      * revocation is not applied to another deployment. Main dispatcher only.
      */
     private var epoch = 0
+
+    /**
+     * The deployment key of a decision in flight, or null. Unlike `busy`,
+     * which a foreground [start] resets, it holds until the decision's
+     * coroutine ends. Main dispatcher only.
+     */
+    private var decidingKey: String? = null
+
+    /** An Activity export is running. Main dispatcher only. */
+    private var exporting = false
 
     var state by mutableStateOf<UiState>(UiState.NeedsEnrollment())
         private set
@@ -188,10 +206,11 @@ class ApprovalController(
                 is StartupRead.Ready -> read
             }
             val decision = Convergence.onStartup(snapshot.active, snapshot.keyState)
-            // A pairing in progress survives the foreground re-read, so a system
-            // sheet mid-scan does not tear the viewfinder down. Converging still
-            // wins: a dead key is retired whatever is on screen.
-            if (enrollmentInFlight(state) && decision !is StartupDecision.Converge) return@launch
+            // The pairing screen survives the foreground re-read, so a system
+            // sheet mid-scan does not tear the viewfinder down and an error
+            // stays until the person acts. Converging still wins: a dead key is
+            // retired whatever is on screen.
+            if (keepsPairingScreen(state, decision)) return@launch
             when (decision) {
                 is StartupDecision.Enroll -> state = UiState.NeedsEnrollment()
 
@@ -236,7 +255,7 @@ class ApprovalController(
     private fun adopt(record: Enrollment) {
         epoch++
         enrollment = record
-        val client = StrazaClient(record.servers, record.pin)
+        val client = StrazaClient(record.servers, record.pin, appBuild)
         api = client
         flow = ApprovalFlow(
             api = client,
@@ -284,7 +303,7 @@ class ApprovalController(
         // Server-side teardown (DELETE /v1/approver/enrollment), best-effort
         // with the record's own client and bearer. After a revocation it 401s,
         // an older server 404s, and the local teardown does not wait for it.
-        scope.launch { StrazaClient(record.servers, record.pin).unenroll(record.deviceToken) }
+        scope.launch { StrazaClient(record.servers, record.pin, appBuild).unenroll(record.deviceToken) }
         DeviceKeyStore(record.keyRef).deleteKey()
         store.remove(key)
         // A stale flow retired a deployment that is not on screen: the active
@@ -854,15 +873,15 @@ class ApprovalController(
         try {
             val publicKey = try {
                 withContext(Dispatchers.IO) { DeviceKeyStore(keyRef).createKey(UserAuthPolicy.REQUIRED_PER_USE) }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 state = UiState.NeedsEnrollment(
-                    error = e.message ?: "could not create a device key",
+                    error = keyCreationFailedMessage(setUp = "a screen lock", detail = null),
                     hasDeployments = hasDeployments(),
                 )
                 return
             }
 
-            val client = StrazaClient(parsed.servers, parsed.pin)
+            val client = StrazaClient(parsed.servers, parsed.pin, appBuild)
             val deviceName = android.os.Build.MODEL ?: "android-device"
 
             when (val result = client.enroll(parsed.enrollToken, deviceName, publicKey)) {
@@ -959,38 +978,98 @@ class ApprovalController(
 
     override fun refresh() {
         val current = state as? UiState.Approvals ?: return
-        val token = enrollment?.deviceToken ?: return
+        val sent = enrollment ?: return
         val activeFlow = flow ?: return
         val boundEpoch = epoch
 
-        scope.launch {
-            val screen = activeFlow.refresh(token)
-            // If the active deployment changed while this fetch was in flight,
-            // the result belongs to a deployment that is not on screen: drop it.
-            // A 401 inside refresh() retires the deployment, which also moves
-            // the epoch.
-            if (epoch != boundEpoch) return@launch
-            if (screen is ApprovalScreen.Revoked) {
-                state = UiState.NeedsEnrollment(error = "This device's enrollment was revoked.")
-                return@launch
-            }
-            // A server-requested pause (429/503) holds the poll only. Pushes
-            // and manual refreshes are not held.
-            if (screen is ApprovalScreen.CannotReach) {
-                screen.retryAfterSeconds?.let { pollBackoffUntilEpochSeconds = nowEpochSeconds() + it }
-            }
-            // Re-read state: a tab switch or a clock tick may have landed while
-            // the fetch was in flight, and copying `current` would roll it back.
-            val latest = state as? UiState.Approvals ?: return@launch
-            state = latest.copy(
-                screen = screen,
-                // Keep an open detail sheet only while its request is still
-                // pending, so a request resolved elsewhere shows no live buttons.
-                selected = latest.selected?.takeIf { open ->
-                    screen is ApprovalScreen.Pending && screen.requests.any { it.id == open.id }
-                },
-            )
+        scope.launch { showPending(activeFlow.refresh(sent.deviceToken), sent, boundEpoch) }
+    }
+
+    /**
+     * showPending paints [screen], a pending fetch sent with [sent]'s token
+     * under [boundEpoch], and returns true when the list now shows it. It
+     * returns false when the answer was dropped or led elsewhere.
+     */
+    private fun showPending(screen: ApprovalScreen, sent: Enrollment, boundEpoch: Int): Boolean {
+        // If the active deployment changed while this fetch was in flight,
+        // the result belongs to a deployment that is not on screen: drop it.
+        // A 401 inside refresh() retires the deployment, which also moves
+        // the epoch.
+        if (epoch != boundEpoch) return false
+        if (screen is ApprovalScreen.Revoked) {
+            state = UiState.NeedsEnrollment(error = "This device's enrollment was revoked.")
+            return false
         }
+        // A server-requested pause (429/503) holds the poll only. Pushes
+        // and manual refreshes are not held.
+        if (screen is ApprovalScreen.CannotReach) {
+            screen.retryAfterSeconds?.let { pollBackoffUntilEpochSeconds = nowEpochSeconds() + it }
+        }
+        // Re-read state: a tab switch or a clock tick may have landed while
+        // the fetch was in flight, and copying `current` would roll it back.
+        val latest = state as? UiState.Approvals ?: return false
+        if (screen is ApprovalScreen.RenewNeeded) {
+            // A decision or a renewal in flight can replace the token this
+            // fetch was sent with. Its own end refreshes on the new one.
+            // start() resets busy, so a decision is also asked directly.
+            if (latest.busy || decidingKey == projectKey(sent)) return false
+            val newer = adoptNewerToken(sent)
+            if (newer != null) {
+                state = latest.copy(tokenExpiresAtEpochSeconds = newer.tokenExpiresAtEpochSeconds)
+                refresh()
+                return false
+            }
+        }
+        state = latest.copy(
+            screen = screen,
+            // Keep an open detail sheet only while its request is still
+            // pending, so a request resolved elsewhere shows no live buttons.
+            selected = latest.selected?.takeIf { open ->
+                screen is ApprovalScreen.Pending && screen.requests.any { it.id == open.id }
+            },
+        )
+        return true
+    }
+
+    /**
+     * settleUnconfirmed asks the server what became of [request] after a
+     * [verdict] that drew no answer, and shows the notice [UnconfirmedDecision]
+     * picks. Its pending fetch replaces the refresh that ends a decision.
+     */
+    private suspend fun settleUnconfirmed(
+        activeFlow: ApprovalFlow,
+        sent: Enrollment,
+        request: PendingRequest,
+        verdict: Verdict,
+        boundEpoch: Int,
+    ) {
+        val pending = activeFlow.refresh(sent.deviceToken)
+        val history = if (UnconfirmedDecision.needsHistory(request.id, pending)) activeFlow.activity(sent.deviceToken) else null
+        if (epoch != boundEpoch) return
+        // The decision is over and brought no new token, so a refusal of this
+        // fetch is final and showPending must not drop it.
+        decidingKey = null
+        (state as? UiState.Approvals)?.let { state = it.copy(busy = false) }
+        if (!showPending(pending, sent, boundEpoch)) return
+        val notice = UnconfirmedDecision.notice(request.id, verdict, pending, history, sent.approverDeviceId)
+        val latest = state as? UiState.Approvals ?: return
+        state = latest.copy(notice = notice.text, selected = latest.selected?.takeIf { notice.keepOpen })
+    }
+
+    /**
+     * adoptNewerToken adopts the stored record of [sent]'s pairing when it holds
+     * a newer token than the one the server just rejected, and returns it, or
+     * returns null (see [newerStoredToken]). Reads the store on main, as the
+     * renewal write-back does.
+     */
+    private fun adoptNewerToken(sent: Enrollment): Enrollment? {
+        // After adopt() the session matches the store, so a second rejection
+        // finds nothing newer and shows the renewal. This cannot loop.
+        val newer = newerStoredToken(sent, store.find(projectKey(sent))) ?: return null
+        adopt(newer)
+        // A route registration sent with the replaced token may have been refused.
+        syncPushTransport()
+        return newer
     }
 
     /** Fetches the resolved feed, which gates no action. */
@@ -1025,54 +1104,28 @@ class ApprovalController(
     }
 
     override fun exportActivity() {
+        if (exporting) return
         val records = store.loadAll()
         if (records.isEmpty()) return
-        (state as? UiState.Approvals)?.let { state = it.copy(notice = "Exporting…") }
-        // The export spans every deployment, so each backend's history is
-        // fetched live with a client built per record. It is read-only: a 401
-        // here is skipped and reported, and does not go through the revoke path
+        exporting = true
+        (state as? UiState.Approvals)?.let { state = it.copy(exporting = true, notice = null) }
+        // The export spans every deployment, each over a client built for its
+        // record. It only reads, so a 401 here never reaches the revoke path
         // that would destroy a signing key.
         scope.launch {
-            val sections = mutableListOf<Pair<String, List<ResolvedRequest>>>()
-            val failed = mutableListOf<String>()
-            for (record in records) {
-                // Walk the keyset cursor to the end. limit=200 is the server's
-                // ceiling. Stop only on an empty next_cursor: after visibility
-                // filtering a page can be short or empty and still carry a
-                // cursor. The page cap guards against a runaway loop.
-                val client = StrazaClient(record.servers, record.pin)
-                val rows = mutableListOf<ResolvedRequest>()
-                var cursor: String? = null
-                var ok = true
-                var pages = 0
-                walk@ while (pages++ < 1000) {
-                    when (val page = client.history(record.deviceToken, limit = 200, cursor = cursor)) {
-                        is ApiResult.Ok -> {
-                            rows += page.value.items
-                            if (page.value.nextCursor.isEmpty()) break@walk // "" ⇒ done
-                            cursor = page.value.nextCursor // opaque; echo verbatim
-                        }
-                        // Report the deployment as unreachable. A history error,
-                        // an invalid_cursor 400 included, is not a revocation.
-                        else -> { ok = false; break@walk }
-                    }
-                }
-                if (ok) sections.add(record.displayName() to rows)
-                else failed.add(record.displayName())
+            try {
+                val snapshot = ActivitySnapshot.fetch(records) { StrazaClient(it.servers, it.pin, appBuild) }
+                val shared = snapshot.sections.isNotEmpty() && ActivityExport.share(
+                    appContext,
+                    ActivityCsv.exportAll(snapshot.sections),
+                    snapshot.fileName(nowEpochSeconds()),
+                    if (records.size == 1) records.first().displayName() else "${snapshot.sections.size} deployments",
+                )
+                (state as? UiState.Approvals)?.let { state = it.copy(notice = snapshot.doneNotice(shared)) }
+            } finally {
+                exporting = false
+                (state as? UiState.Approvals)?.let { state = it.copy(exporting = false) }
             }
-            val latest = state as? UiState.Approvals
-            if (sections.isEmpty()) {
-                if (latest != null) state = latest.copy(notice = "Couldn't reach any deployment to export.")
-                return@launch
-            }
-            ActivityExport.share(
-                appContext,
-                ActivityCsv.exportAll(sections),
-                if (records.size == 1) records.first().displayName() else "${sections.size} deployments",
-            )
-            val note = if (failed.isEmpty()) null
-            else "Exported ${sections.size} of ${records.size} - couldn't reach: ${failed.joinToString(", ")}."
-            if (latest != null) state = latest.copy(notice = note)
         }
     }
 
@@ -1095,85 +1148,155 @@ class ApprovalController(
         val boundEpoch = epoch
 
         state = current.copy(busy = true, notice = null)
+        val boundKey = projectKey(boundEnrollment)
 
         scope.launch {
-            // No dispatcher switch here: the client dispatches its own network
-            // IO and the gate hops to the main thread for the prompt.
-            val outcome = activeFlow.decide(token, request, verdict, reason) { message ->
-                gate.signWithAuthentication(
-                    keyStore = boundKeyStore,
-                    message = message,
-                    title = if (verdict == Verdict.APPROVE) "Approve this request?" else "Deny this request?",
-                    // The tool being authorised is named on the prompt itself,
-                    // in the same words as the screen behind it.
-                    subtitle = request.toolTitle,
-                )
-            }
-
-            // The decision went to the captured deployment. If the active one
-            // changed meanwhile, do not paint this outcome over it.
-            if (epoch != boundEpoch) return@launch
-
-            val latest = state as? UiState.Approvals ?: return@launch
-            state = when (outcome) {
-                is DecisionOutcome.Recorded ->
-                    latest.copy(busy = false, selected = null, notice = "Recorded: ${outcome.state}")
-
-                is DecisionOutcome.AlreadyResolved ->
-                    latest.copy(
-                        busy = false,
-                        selected = null,
-                        notice = "Already resolved elsewhere: ${outcome.state}",
+            decidingKey = boundKey
+            try {
+                // No dispatcher switch here: the client dispatches its own network
+                // IO and the gate hops to the main thread for the prompt.
+                val outcome = activeFlow.decide(token, request, verdict, reason) { message ->
+                    gate.signWithAuthentication(
+                        keyStore = boundKeyStore,
+                        message = message,
+                        title = if (verdict == Verdict.APPROVE) "Approve this request?" else "Deny this request?",
+                        // The tool being authorised is named on the prompt itself,
+                        // in the same words as the screen behind it.
+                        subtitle = request.toolTitle,
                     )
-
-                is DecisionOutcome.NotSigned -> {
-                    // A cancelled prompt stays on this screen. A dead key cannot
-                    // sign again, so retire this deployment only. Only a proven
-                    // dead key retires (absent, or invalidated by the platform):
-                    // a keystore that could not answer keeps the pairing.
-                    val keyState = boundKeyStore.keyState()
-                    if (keyState is KeyState.Absent || keyState is KeyState.Unusable) {
-                        retire(
-                            boundEnrollment,
-                            whenGone = "This device's key is no longer usable, so approvals cannot be " +
-                                "signed. Enroll this device again.",
-                            whenSwitched = "A deployment's signing key is no longer usable; it was removed.",
-                        )
-                        return@launch
-                    }
-                    latest.copy(busy = false, notice = "Nothing was submitted (${outcome.reason}).")
                 }
 
-                is DecisionOutcome.Failed ->
-                    latest.copy(busy = false, notice = "Could not submit: ${outcome.reason}")
+                // The server ended the old token when it minted this one, so the
+                // new one is stored before the epoch check below: an answer
+                // dropped there must not lose it.
+                val writeBack = (outcome as? DecisionOutcome.Recorded)?.renewed?.let {
+                    RenewalWriteBacks.persist(store, boundEnrollment, it, nowEpochSeconds())
+                }
 
-                // Signed, but the server was not the one this device is pinned
-                // to. Route to the re-pair screen and wipe nothing, because a
-                // hostile network can produce this state at will.
-                is DecisionOutcome.Untrusted ->
-                    latest.copy(
-                        busy = false,
-                        selected = null,
-                        screen = ApprovalScreen.Untrusted(outcome.reason),
-                    )
+                val renewed = (writeBack as? RenewalWriteBack.Applied)?.renewed
 
-                // The token expired mid-decision. Nothing was recorded and the
-                // key is fine: route to the renew screen.
-                DecisionOutcome.RenewNeeded ->
-                    latest.copy(
-                        busy = false,
-                        selected = null,
-                        screen = ApprovalScreen.RenewNeeded,
-                    )
-
-                DecisionOutcome.Revoked -> {
-                    // Fallback: onRevoked and retire() already moved the epoch,
-                    // so the check above normally returns first.
-                    state = UiState.NeedsEnrollment(error = "This device's enrollment was revoked.")
+                // The decision went to the captured deployment. If the active one
+                // changed meanwhile, do not paint this outcome over it. A
+                // foreground start() can have re-adopted the record with the
+                // ended token, so the live session gets the new one whenever it
+                // still holds this pairing, as in renewPairing.
+                if (epoch != boundEpoch) {
+                    val live = enrollment
+                    if (renewed != null && live != null && projectKey(live) == boundKey &&
+                        live.approverDeviceId == renewed.approverDeviceId
+                    ) {
+                        adopt(renewed)
+                        (state as? UiState.Approvals)?.let {
+                            state = it.copy(
+                                tokenExpiresAtEpochSeconds = renewed.tokenExpiresAtEpochSeconds,
+                                deploymentName = renewed.displayName(),
+                                deployments = deploymentSummaries(),
+                            )
+                        }
+                        refresh()
+                    }
                     return@launch
                 }
+
+                // adopt() moves the epoch, so a poll sent with the ended token is dropped.
+                renewed?.let(::adopt)
+
+                val latest = state as? UiState.Approvals ?: return@launch
+                state = when (outcome) {
+                    is DecisionOutcome.Recorded ->
+                        latest.copy(
+                            busy = false,
+                            selected = null,
+                            notice = "Recorded: ${outcome.state}",
+                            tokenExpiresAtEpochSeconds =
+                                if (renewed != null) renewed.tokenExpiresAtEpochSeconds else latest.tokenExpiresAtEpochSeconds,
+                            // The answer that brought the token may have renamed the deployment.
+                            deploymentName = renewed?.displayName() ?: latest.deploymentName,
+                            deployments = if (renewed != null) deploymentSummaries() else latest.deployments,
+                        )
+
+                    is DecisionOutcome.AlreadyResolved ->
+                        latest.copy(
+                            busy = false,
+                            selected = null,
+                            notice = "Already resolved elsewhere: ${outcome.state}",
+                        )
+
+                    is DecisionOutcome.NotSigned -> {
+                        // A cancelled prompt stays on this screen. A dead key cannot
+                        // sign again, so retire this deployment only. Only a proven
+                        // dead key retires (absent, or invalidated by the platform):
+                        // a keystore that could not answer keeps the pairing.
+                        val keyState = boundKeyStore.keyState()
+                        if (keyState is KeyState.Absent || keyState is KeyState.Unusable) {
+                            retire(
+                                boundEnrollment,
+                                whenGone = "This device's key is no longer usable, so approvals cannot be " +
+                                    "signed. Enroll this device again.",
+                                whenSwitched = "A deployment's signing key is no longer usable; it was removed.",
+                            )
+                            return@launch
+                        }
+                        latest.copy(busy = false, notice = "Nothing was submitted (${outcome.reason}).")
+                    }
+
+                    is DecisionOutcome.Failed ->
+                        latest.copy(busy = false, notice = "Could not submit: ${outcome.reason}")
+
+                    // The server may have recorded it: ask before saying anything.
+                    is DecisionOutcome.Unconfirmed -> {
+                        settleUnconfirmed(activeFlow, boundEnrollment, request, verdict, boundEpoch)
+                        return@launch
+                    }
+
+                    // Signed, but the server was not the one this device is pinned
+                    // to. Route to the re-pair screen and wipe nothing, because a
+                    // hostile network can produce this state at will.
+                    is DecisionOutcome.Untrusted ->
+                        latest.copy(
+                            busy = false,
+                            selected = null,
+                            screen = ApprovalScreen.Untrusted(outcome.reason),
+                        )
+
+                    // The token expired mid-decision. Nothing was recorded and the
+                    // key is fine: route to the renew screen, unless the store
+                    // already holds a newer token. Then the request stays open.
+                    DecisionOutcome.RenewNeeded -> {
+                        val newer = adoptNewerToken(boundEnrollment)
+                        if (newer == null) {
+                            latest.copy(
+                                busy = false,
+                                selected = null,
+                                screen = ApprovalScreen.RenewNeeded,
+                            )
+                        } else {
+                            latest.copy(
+                                busy = false,
+                                notice = "Could not submit: this pairing was renewed a moment ago. Try again.",
+                                tokenExpiresAtEpochSeconds = newer.tokenExpiresAtEpochSeconds,
+                            )
+                        }
+                    }
+
+                    DecisionOutcome.Revoked -> {
+                        // Fallback: onRevoked and retire() already moved the epoch,
+                        // so the check above normally returns first.
+                        state = UiState.NeedsEnrollment(error = "This device's enrollment was revoked.")
+                        return@launch
+                    }
+
+                    // Nothing was recorded. No refresh: the deployment refuses
+                    // every fetch until the app is updated.
+                    is DecisionOutcome.UpdateRequired -> {
+                        state = latest.copy(busy = false, selected = null, screen = ApprovalScreen.UpdateRequired(outcome.minBuild))
+                        return@launch
+                    }
+                }
+                refresh()
+            } finally {
+                decidingKey = null
             }
-            refresh()
         }
     }
 
@@ -1222,9 +1345,7 @@ class ApprovalController(
                     // must not be written onto it.
                     val key = projectKey(bound)
                     val renewed = when (
-                        val writeBack = RenewalWriteBacks.persist(
-                            store, bound, result.value.deviceToken, result.value.expiresInSeconds, nowEpochSeconds(),
-                        )
+                        val writeBack = RenewalWriteBacks.persist(store, bound, result.value, nowEpochSeconds())
                     ) {
                         is RenewalWriteBack.Dropped -> {
                             if (epoch != boundEpoch) return@launch
@@ -1246,6 +1367,8 @@ class ApprovalController(
                             screen = ApprovalScreen.Loading,
                             notice = "Pairing renewed.",
                             tokenExpiresAtEpochSeconds = renewed.tokenExpiresAtEpochSeconds,
+                            deploymentName = renewed.displayName(),
+                            deployments = deploymentSummaries(),
                         )
                     }
                     // The foreground route registration got a 401 on the expired
@@ -1345,10 +1468,14 @@ class ApprovalController(
                     delay(minOf(pause * 1000, POLL_INTERVAL_MILLIS))
                     continue
                 }
-                refresh()
-                // The feed is polled only while its tab is open. Pending is
-                // always polled: it drives the badge count and the countdowns.
-                if ((state as? UiState.Approvals)?.tab == ApprovalTab.Activity) refreshActivity()
+                // An outdated app fetches again only when the person taps
+                // Check again or the app returns to the foreground.
+                if ((state as? UiState.Approvals)?.screen !is ApprovalScreen.UpdateRequired) {
+                    refresh()
+                    // The feed is polled only while its tab is open. Pending is
+                    // always polled: it drives the badge count and the countdowns.
+                    if ((state as? UiState.Approvals)?.tab == ApprovalTab.Activity) refreshActivity()
+                }
                 delay(POLL_INTERVAL_MILLIS)
             }
         }
@@ -1390,6 +1517,8 @@ class ApprovalController(
             "Straza answered but presented a different certificate than this enrollment " +
                 "code expects (${result.reason}). Ask for a freshly generated code."
         is ApiResult.ServerError -> "The server returned an error (${result.status})."
+        // Enroll and refresh never answer 426 app_outdated, so it shows as a server error.
+        is ApiResult.AppOutdated -> "The server returned an error (426)."
         is ApiResult.AlreadyResolved -> "Unexpected server response."
         is ApiResult.Ok -> "OK"
     }

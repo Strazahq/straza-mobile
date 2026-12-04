@@ -30,7 +30,8 @@ sealed interface HttpOutcome {
  * - classify failures by exception type, not message text, so a locale change
  *   cannot reclassify a trust failure;
  * - do blocking I/O off the caller's thread;
- * - follow no redirects and keep no cache and no cookies.
+ * - follow no redirects and keep no cache and no cookies;
+ * - send every entry of `headers` as a request header, as given.
  */
 interface PinnedTransport {
     suspend fun exchange(
@@ -39,6 +40,7 @@ interface PinnedTransport {
         method: String,
         body: String?,
         bearer: String?,
+        headers: Map<String, String>,
     ): HttpOutcome
 }
 

@@ -4,9 +4,9 @@ The same gesture as approving a sign-in on your phone, except the one asking is 
 
 How it works
 
-* Enroll once with the QR code shown in your Straza console. The code carries the server address and a pin of the server's TLS key, so the app trusts that server alone. Enrolling creates a pairing, which later renews, expires, or is revoked.
+* Enroll once with the QR code shown in your Straza console. The code carries the server address and can also carry a pin, and then the app trusts only the key it names. Enrolling creates a pairing, which later renews, expires, or is revoked.
 * Your iPhone creates an ECDSA P-256 signing key inside the Secure Enclave. The key cannot leave the chip and is never backed up.
-* The notification carries an opaque request id and nothing else: not the command, not the tool, not who asked. The app fetches the request over the certificate-pinned connection and shows you what the agent wants to do.
+* The notification carries an opaque request id and nothing else: not the command, not the tool, not who asked. The app fetches the request from your server over TLS, pinned when the code carries a pin, and shows you what the agent wants to do.
 * You approve or deny. The hardware key signs the decision: valid once, short-lived, and safe to send twice. No signature, no decision.
 * If nobody answers, the request expires and the server denies it. Fail-closed by design: silence is never an approval.
 * Your server keeps a hash-chained audit log of every decision; the app has an Activity tab of resolved requests.

@@ -3,6 +3,7 @@ package dev.straza.approver.shared.flow
 import dev.straza.approver.shared.net.ApiResult
 import dev.straza.approver.shared.net.ApprovalApi
 import dev.straza.approver.shared.net.AuthRejection
+import dev.straza.approver.shared.net.DecideAnswer
 import dev.straza.approver.shared.net.EnrollResponse
 import dev.straza.approver.shared.net.PendingRequest
 import dev.straza.approver.shared.net.RenewedToken
@@ -17,6 +18,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -47,7 +49,7 @@ private val RESOLVED = ResolvedRequest(
 
 private class FakeApi(
     var pendingResult: ApiResult<List<PendingRequest>> = ApiResult.Ok(listOf(REQUEST)),
-    var decideResult: ApiResult<String> = ApiResult.Ok("approved"),
+    var decideResult: ApiResult<DecideAnswer> = ApiResult.Ok(DecideAnswer("approved")),
     var historyResult: ApiResult<ResolvedPage> = ApiResult.Ok(ResolvedPage(listOf(RESOLVED), "")),
 ) : ApprovalApi {
     var decideCalls = 0
@@ -87,7 +89,7 @@ private class FakeApi(
         unixTs: Long,
         reason: String?,
         sign: suspend (ByteArray) -> ByteArray,
-    ): ApiResult<String> {
+    ): ApiResult<DecideAnswer> {
         decideCalls++
         lastReason = reason
         // The fake signs like the real client, with the reason it received
@@ -260,7 +262,10 @@ class ApprovalFlowTest {
     fun `an expired token on the feed points at renewal without wiping`() = runTest {
         val api = FakeApi(historyResult = ApiResult.Unauthorized(AuthRejection.TOKEN_EXPIRED))
         // The feed has no renew action of its own, so it says where that action lives.
-        assertIs<ActivityScreen.CannotReach>(flow(api).activity("token"))
+        assertEquals(
+            ActivityScreen.CannotReach("This pairing needs to be renewed. See the To decide tab."),
+            flow(api).activity("token"),
+        )
         assertEquals(0, revokedCalls)
     }
 
@@ -276,6 +281,20 @@ class ApprovalFlowTest {
     fun `an empty pending list is a real empty list`() = runTest {
         val screen = flow(FakeApi(pendingResult = ApiResult.Ok(emptyList()))).refresh("token")
         assertEquals(ApprovalScreen.Pending(emptyList()), screen)
+    }
+
+    @Test
+    fun `an outdated app shows the update screen and keeps the key`() = runTest {
+        assertEquals(ApprovalScreen.UpdateRequired(29), flow(FakeApi(pendingResult = ApiResult.AppOutdated(29))).refresh("token"))
+        assertEquals(ApprovalScreen.UpdateRequired(null), flow(FakeApi(pendingResult = ApiResult.AppOutdated(null))).refresh("token"))
+        assertEquals(0, revokedCalls)
+    }
+
+    @Test
+    fun `an outdated app on the feed points at the update screen`() = runTest {
+        val screen = flow(FakeApi(historyResult = ApiResult.AppOutdated(29))).activity("token")
+        assertEquals(ActivityScreen.CannotReach("This app is too old for this deployment. See the To decide tab."), screen)
+        assertEquals(0, revokedCalls)
     }
 
     // Activity feed
@@ -362,10 +381,34 @@ class ApprovalFlowTest {
 
     @Test
     fun `records an approval`() = runTest {
-        val api = FakeApi(decideResult = ApiResult.Ok("approved"))
+        val api = FakeApi(decideResult = ApiResult.Ok(DecideAnswer("approved")))
         val outcome = flow(api).decide("token", REQUEST, Verdict.APPROVE) { it }
         assertEquals(DecisionOutcome.Recorded("approved"), outcome)
         assertEquals(1, api.signedMessages.size)
+    }
+
+    @Test
+    fun `a recorded decision carries the fresh token of its answer`() = runTest {
+        val fresh = RenewedToken("fresh-token", 604_800)
+        val api = FakeApi(decideResult = ApiResult.Ok(DecideAnswer("approved", fresh)))
+        val outcome = flow(api).decide("token", REQUEST, Verdict.APPROVE) { it }
+        assertEquals(DecisionOutcome.Recorded("approved", fresh), outcome)
+        assertEquals(0, revokedCalls)
+    }
+
+    @Test
+    fun `a recorded decision without a fresh token carries none`() = runTest {
+        val outcome = flow(FakeApi()).decide("token", REQUEST, Verdict.DENY) { it }
+        assertIs<DecisionOutcome.Recorded>(outcome)
+        assertNull(outcome.renewed)
+    }
+
+    @Test
+    fun `an outdated app records nothing and keeps the key`() = runTest {
+        val api = FakeApi(decideResult = ApiResult.AppOutdated(29))
+        val outcome = flow(api).decide("token", REQUEST, Verdict.APPROVE) { it }
+        assertEquals(DecisionOutcome.UpdateRequired(29), outcome)
+        assertEquals(0, revokedCalls, "an outdated app must never take the revoke path")
     }
 
     /** A cancelled prompt is not a denial. The server's own timeout is the fail-closed path. */
@@ -436,6 +479,55 @@ class ApprovalFlowTest {
         assertEquals(0, revokedCalls)
     }
 
+    private val roleLoss = "you're not authorized to decide this request any more (a role change?)"
+
+    @Test
+    fun `a 403 during decide without a sentence keeps the words of the app`() = runTest {
+        val api = FakeApi(decideResult = ApiResult.Unauthorized(AuthRejection.FORBIDDEN))
+        assertEquals(DecisionOutcome.Failed(roleLoss), flow(api).decide("token", REQUEST, Verdict.APPROVE) { it })
+    }
+
+    @Test
+    fun `a 403 during decide shows the sentence of the server and the request stays pending`() = runTest {
+        val sentence = "kim is now an AI agent and cannot decide. An administrator can set the type back to person."
+        val api = FakeApi(decideResult = ApiResult.Unauthorized(AuthRejection.FORBIDDEN, sentence))
+        val flow = flow(api)
+        assertEquals(DecisionOutcome.Failed(sentence), flow.decide("token", REQUEST, Verdict.APPROVE) { it })
+        assertEquals(ApprovalScreen.Pending(listOf(REQUEST)), flow.refresh("token"))
+        assertEquals(0, revokedCalls)
+    }
+
+    @Test
+    fun `a 403 sentence with a control or a direction character falls back`() = runTest {
+        for (bad in listOf("refused\u0007", "refused\nsecond line", "refused \u202Eevil", "zero\u200Bwidth")) {
+            val api = FakeApi(decideResult = ApiResult.Unauthorized(AuthRejection.FORBIDDEN, bad))
+            assertEquals(DecisionOutcome.Failed(roleLoss), flow(api).decide("token", REQUEST, Verdict.APPROVE) { it }, bad)
+        }
+    }
+
+    @Test
+    fun `a blank or over long 403 sentence falls back`() = runTest {
+        for (bad in listOf("", "   ", "x".repeat(301))) {
+            val api = FakeApi(decideResult = ApiResult.Unauthorized(AuthRejection.FORBIDDEN, bad))
+            assertEquals(DecisionOutcome.Failed(roleLoss), flow(api).decide("token", REQUEST, Verdict.APPROVE) { it })
+        }
+        val longest = "y".repeat(300)
+        val api = FakeApi(decideResult = ApiResult.Unauthorized(AuthRejection.FORBIDDEN, longest))
+        assertEquals(DecisionOutcome.Failed(longest), flow(api).decide("token", REQUEST, Verdict.APPROVE) { it })
+    }
+
+    @Test
+    fun `a 403 sentence does not change the refusal on pending`() = runTest {
+        val api = FakeApi(pendingResult = ApiResult.Unauthorized(AuthRejection.FORBIDDEN, "server words"))
+        assertEquals(
+            ApprovalScreen.Suspended(
+                "You're not authorized to approve on this deployment any more. " +
+                    "Ask an administrator about your approver role.",
+            ),
+            flow(api).refresh("token"),
+        )
+    }
+
     @Test
     fun `a 403 on pending suspends without destroying anything`() = runTest {
         val api = FakeApi(pendingResult = ApiResult.Unauthorized(AuthRejection.FORBIDDEN))
@@ -452,10 +544,12 @@ class ApprovalFlowTest {
 
     @Test
     // No commas in backtick test names: Kotlin/Native rejects them.
-    fun `unreachable during decide is a failure and not a denial`() = runTest {
+    fun `unreachable during decide is unconfirmed and not a failure`() = runTest {
         val api = FakeApi(decideResult = ApiResult.Unreachable("timeout"))
         val outcome = flow(api).decide("token", REQUEST, Verdict.APPROVE) { it }
-        assertIs<DecisionOutcome.Failed>(outcome)
+        assertFalse(outcome is DecisionOutcome.Failed, "the server may have recorded it")
+        assertEquals(DecisionOutcome.Unconfirmed("timeout"), outcome)
+        assertEquals(1, api.decideCalls)
     }
 
     @Test

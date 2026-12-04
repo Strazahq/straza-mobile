@@ -22,8 +22,10 @@ class BackNavigationTest {
         pushSettings: PushSettingsUi? = null,
         askPushOptIn: PushSettingsUi? = null,
         confirmRemove: String? = null,
+        tab: ApprovalTab = ApprovalTab.Decide,
     ) = UiState.Approvals(
         screen = ApprovalScreen.Loading,
+        tab = tab,
         busy = busy,
         selected = selected,
         pushSettings = pushSettings,
@@ -63,6 +65,32 @@ class BackNavigationTest {
     @Test
     fun pushOptInAskIsNotDismissable() =
         assertEquals(null, backTarget(approvals(askPushOptIn = push)))
+
+    @Test
+    fun activityTabUnwindsToToDecide() =
+        assertEquals(BackTarget.BackToDecide, backTarget(approvals(tab = ApprovalTab.Activity)))
+
+    @Test
+    fun settingsTabUnwindsToToDecide() =
+        assertEquals(BackTarget.BackToDecide, backTarget(approvals(tab = ApprovalTab.Settings)))
+
+    @Test
+    fun pushSettingsOpenedFromSettingsCloseBeforeTheTabUnwinds() =
+        assertEquals(
+            BackTarget.ClosePushSettings,
+            backTarget(approvals(pushSettings = push, tab = ApprovalTab.Settings)),
+        )
+
+    @Test
+    fun removeConfirmationOpenedFromSettingsIsCancelledFirst() =
+        assertEquals(
+            BackTarget.CancelRemoveDeployment,
+            backTarget(approvals(confirmRemove = "Mock", tab = ApprovalTab.Settings)),
+        )
+
+    @Test
+    fun pushOptInAskStaysUndismissableOnAnotherTab() =
+        assertEquals(null, backTarget(approvals(askPushOptIn = push, tab = ApprovalTab.Activity)))
 
     @Test
     fun firstRunPairingScreenIsTheSystemsTurn() =
@@ -115,9 +143,13 @@ class BackNavigationTest {
                 UiState.NeedsEnrollment(confirmReplace = ReplacePrompt("Old", "New")),
             ),
         )
+        assertEquals(true, actions.navigateBack(approvals(tab = ApprovalTab.Settings)))
         assertEquals(false, actions.navigateBack(approvals()))
         assertEquals(
-            listOf("select:null", "closeNotificationSettings", "cancelRemoveDeployment", "stopScan", "cancelReplace"),
+            listOf(
+                "select:null", "closeNotificationSettings", "cancelRemoveDeployment", "stopScan", "cancelReplace",
+                "selectTab:Decide",
+            ),
             calls,
         )
     }
@@ -138,13 +170,13 @@ private class RecordingActions(private val calls: MutableList<String>) : AppActi
     override fun cancelRemoveDeployment() { calls += "cancelRemoveDeployment" }
     override fun stopScan() { calls += "stopScan" }
     override fun cancelReplace() { calls += "cancelReplace" }
+    override fun selectTab(tab: ApprovalTab) { calls += "selectTab:$tab" }
 
     override fun enroll(qrPayload: String) = Unit
     override fun startScan() = Unit
     override fun enterCodeManually() = Unit
     override fun confirmReplace() = Unit
     override fun refresh() = Unit
-    override fun selectTab(tab: ApprovalTab) = Unit
     override fun filterActivity(state: ResolvedState?) = Unit
     override fun exportActivity() = Unit
     override fun decide(request: PendingRequest, verdict: Verdict, reason: String?) = Unit

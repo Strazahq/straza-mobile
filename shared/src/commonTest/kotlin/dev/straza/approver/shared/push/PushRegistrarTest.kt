@@ -2,6 +2,7 @@ package dev.straza.approver.shared.push
 
 import dev.straza.approver.shared.net.ApiResult
 import dev.straza.approver.shared.net.ApprovalApi
+import dev.straza.approver.shared.net.DecideAnswer
 import dev.straza.approver.shared.net.EnrollResponse
 import dev.straza.approver.shared.net.PendingRequest
 import dev.straza.approver.shared.net.PushKind
@@ -74,7 +75,7 @@ class PushRegistrarTest {
             unixTs: Long,
             reason: String?,
             sign: suspend (ByteArray) -> ByteArray,
-        ): ApiResult<String> = throw UnsupportedOperationException()
+        ): ApiResult<DecideAnswer> = throw UnsupportedOperationException()
     }
 
     @Test

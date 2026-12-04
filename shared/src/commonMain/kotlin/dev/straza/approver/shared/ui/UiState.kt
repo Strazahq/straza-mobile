@@ -18,13 +18,16 @@ data class DeploymentSummary(val projectId: String, val name: String)
  */
 data class ReplacePrompt(val existingName: String, val claimedName: String)
 
-/** The two tabs of the enrolled app. */
+/** The three tabs of the enrolled app, on the bottom bar. */
 enum class ApprovalTab {
     /** Requests this device may decide. */
     Decide,
 
     /** Read-only feed of resolved requests. */
     Activity,
+
+    /** Push service and the deployments on this phone. */
+    Settings,
 }
 
 /** Everything the UI renders. Platform-free so the screens stay shared. */
@@ -72,6 +75,8 @@ sealed interface UiState {
         val confirmRemove: String? = null,
         /** A decision is being signed or submitted. Every action is disabled. */
         val busy: Boolean = false,
+        /** An Activity export is being gathered. The export icon shows a spinner and takes no tap. */
+        val exporting: Boolean = false,
         /** Transient message shown as the result of an action. */
         val notice: String? = null,
         /**
@@ -126,6 +131,7 @@ interface AppActions {
      * Exports a CSV snapshot of the resolved feed through the platform share
      * sheet: all rows, ignoring the active filter. The copy carries only what
      * is already on screen, and the agent's reason stays labelled unverified.
+     * A call while [UiState.Approvals.exporting] is set does nothing.
      */
     fun exportActivity()
 

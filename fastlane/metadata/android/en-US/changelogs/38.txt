@@ -1,0 +1,6 @@
+- The request screen names the kind of request and, for an MCP tool, the server and the tool.
+- Long texts keep their line breaks, and a text the server had to cut is marked.
+- A deployment renamed on the server shows its new name.
+- Push service is one short status card.
+- Export shows its progress, asks all deployments at once, names the file by its dates and removes it from the phone afterwards.
+- Pairing: the Enroll button stays above the keyboard, and errors stay until you act.

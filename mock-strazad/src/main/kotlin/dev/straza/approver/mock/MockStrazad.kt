@@ -23,6 +23,8 @@ import kotlin.math.abs
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -45,7 +47,8 @@ class MockStrazad(
     private val selfUsername: String = "you",
     /** The deployment id the app keys on. A second mock needs a different one. */
     private val projectId: String = "prj_mock",
-    private val projectName: String = "Mock Straza",
+    /** The deployment's display name. [setProjectName] changes it. */
+    initialProjectName: String = "Mock Straza",
     /**
      * The VAPID public key sent as `webpush.vapid_public_key` in the enroll
      * 201. Null models a server older than openapi 0.40.0 or one with Web Push
@@ -71,11 +74,17 @@ class MockStrazad(
     /**
      * Lifetime of the device tokens minted here, sent as `expires_in`. An
      * older bearer gets `401 {code: token_expired}`. The default is the real
-     * server's 30 days. Under 7 days the app shows its "renews soon" banner.
+     * server's 7 days. Under 2 days the app shows its "renews soon" banner.
      */
     initialTokenTtlSeconds: Long = DEFAULT_TOKEN_TTL_SECONDS,
     /** Register the unauthenticated `/mock/...` controls. Off in review mode, which is public. */
     private val devControls: Boolean = false,
+    /**
+     * The lowest `X-Straza-App-Build` that pending, history and decide accept;
+     * see [setMinAppBuild]. 0, the default, accepts every app, including one
+     * that sends no build.
+     */
+    initialMinAppBuild: Int = 0,
 ) : AutoCloseable {
 
     data class MockFcmConfig(
@@ -104,6 +113,38 @@ class MockStrazad(
 
     /** device_token -> mint time. Backs [bearerExpired]; [expireTokens] zeroes every entry. */
     private val tokenIssuedAtMillis = ConcurrentHashMap<String, Long>()
+
+    /**
+     * device_token -> its mint number, 1 for the first token this instance
+     * minted. The call log names a bearer by this number, never by its value.
+     */
+    private val tokenSerials = ConcurrentHashMap<String, Int>()
+    private val nextTokenSerial = java.util.concurrent.atomic.AtomicInteger()
+
+    /** The lowest app build the judged routes accept, 0 for none. [setMinAppBuild] changes it. */
+    @Volatile
+    private var minAppBuild: Int = initialMinAppBuild
+
+    /** Whether decide honours `renew_token`. [setDecideToken] changes it. */
+    @Volatile
+    private var decideToken: Boolean = true
+
+    @Volatile
+    private var projectName: String = initialProjectName
+
+    /** One approver call as the log keeps it. The header values are as sent, cut at 64 characters, or null when absent. */
+    data class Call(
+        val method: String,
+        val path: String,
+        val status: Int,
+        val appVersion: String?,
+        val appBuild: String?,
+        /** The mint number of the bearer, or null without a bearer this instance minted. */
+        val bearerSerial: Int?,
+    )
+
+    /** The newest approver calls, oldest first, at most [CALL_LOG_CAP]. */
+    private val callLog = java.util.concurrent.ConcurrentLinkedDeque<Call>()
 
     /** A declared outage ([setOutage]): what every `/v1/approver/...` call answers until it lapses. */
     private class Outage(val status: Int, val untilMillis: Long, val retryAfterSeconds: Long?)
@@ -213,6 +254,11 @@ class MockStrazad(
             server.createContext("/mock/outage", ::handleOutageControl)
             server.createContext("/mock/expire-tokens", ::handleExpireTokensControl)
             server.createContext("/mock/token-ttl", ::handleTokenTtlControl)
+            server.createContext("/mock/min-app-build", ::handleMinAppBuildControl)
+            server.createContext("/mock/bearer", ::handleBearerControl)
+            server.createContext("/mock/seed", ::handleSeedControl)
+            server.createContext("/mock/decide-token", ::handleDecideTokenControl)
+            server.createContext("/mock/project-name", ::handleProjectNameControl)
         }
         server.executor = null
         server.start()
@@ -227,7 +273,7 @@ class MockStrazad(
         ttlSeconds: Long = 90,
         isTicket: Boolean = false,
         argsPreview: String? = null,
-        bindingScope: String = "tool_identity",
+        bindingScope: String = "call",
         /** The preview was cut to head and tail server-side; the marker is inline. */
         argsTruncated: Boolean = false,
         /** Redacted length before truncation. Pass it when [argsTruncated] is set. */
@@ -261,11 +307,13 @@ class MockStrazad(
     }
 
     /**
-     * Writes the `summary` object. An `app:tool_name` seed becomes an MCP call
-     * with both parts. A seed without a colon becomes a bare kind carrying
-     * only `tool`, the shape the server sends for shell, file and net calls.
+     * Writes the `summary` object and the row's `lane`. An `app:tool_name` seed
+     * becomes an MCP call with both parts on the `gateway` lane. A seed
+     * without a colon becomes a bare kind carrying only `tool` on the `hook`
+     * lane, the shape the server sends for shell, file and net calls.
      */
     private fun putSummary(b: JsonObjectBuilder, tool: String) {
+        b.put("lane", if (':' in tool) "gateway" else "hook")
         b.put(
             "summary",
             buildJsonObject {
@@ -323,7 +371,7 @@ class MockStrazad(
         consumedSecondsAgo: Long? = null,
         consumedBy: String? = null,
         argsPreview: String? = null,
-        bindingScope: String = "tool_identity",
+        bindingScope: String = "call",
         /**
          * Surface the decision was made on: `phone`, `browser`, `console` or
          * `slack`, or the legacy `api` on rows written before openapi 0.63.0.
@@ -411,24 +459,15 @@ class MockStrazad(
             return@handle 400 to error("public_key is not a parseable P-256 SPKI")
         }
 
-        val deviceToken = randomToken(24)
         val deviceId = "apd_" + randomToken(8)
-        devices[deviceToken] = publicKey
         enrolledKeys[deviceId] = publicKey
-        tokenDeviceIds[deviceToken] = deviceId
-        tokenIssuedAtMillis[deviceToken] = System.currentTimeMillis()
+        val deviceToken = mintToken(deviceId, publicKey)
 
         201 to buildJsonObject {
             put("approver_device_id", deviceId)
             put("device_token", deviceToken)
             put("expires_in", tokenTtlSeconds)
-            put(
-                "project",
-                buildJsonObject {
-                    put("id", projectId)
-                    put("name", projectName)
-                },
-            )
+            put("project", projectRef())
             // Optional blocks are omitted when not configured, not sent as null.
             webPushVapidPublicKey?.let {
                 put("webpush", buildJsonObject { put("vapid_public_key", it) })
@@ -513,13 +552,48 @@ class MockStrazad(
             return@handle 401 to errorWithCode("device revoked", "device_revoked")
         }
 
+        200 to buildJsonObject {
+            put("device_token", mintToken(deviceId, key))
+            put("expires_in", tokenTtlSeconds)
+            put("project", projectRef())
+        }
+    }
+
+    /** The deployment's `project` as enroll, refresh and a decide answer with a token carry it. */
+    private fun projectRef() = buildJsonObject {
+        put("id", projectId)
+        put("name", projectName)
+    }
+
+    /**
+     * Mints a device token for [deviceId]. As on the real server, a new token
+     * ends the device's older ones: their next call answers 401 token_expired.
+     */
+    private fun mintToken(deviceId: String, key: java.security.PublicKey): String {
+        tokenDeviceIds.forEach { (older, id) -> if (id == deviceId) tokenIssuedAtMillis[older] = 0L }
         val deviceToken = randomToken(24)
         devices[deviceToken] = key
         tokenDeviceIds[deviceToken] = deviceId
         tokenIssuedAtMillis[deviceToken] = System.currentTimeMillis()
-        200 to buildJsonObject {
-            put("device_token", deviceToken)
-            put("expires_in", tokenTtlSeconds)
+        tokenSerials[deviceToken] = nextTokenSerial.incrementAndGet()
+        return deviceToken
+    }
+
+    /**
+     * The 426 `app_outdated` answer when a minimum is set and the call's
+     * `X-Straza-App-Build` is missing, not 1 to 9 decimal digits, or below
+     * it, else null. Only pending, history and decide ask, after the bearer
+     * checks, as the real server does.
+     */
+    private fun appOutdated(ex: HttpExchange): JsonObject? {
+        val min = minAppBuild
+        if (min <= 0) return null
+        val build = ex.requestHeaders.getFirst(APP_BUILD_HEADER)
+        if (build != null && BUILD_FORM.matches(build) && build.toInt() >= min) return null
+        return buildJsonObject {
+            put("error", "This version of the Straza approver app is older than this deployment accepts. Update the app.")
+            put("code", "app_outdated")
+            put("min_app_build", min)
         }
     }
 
@@ -527,6 +601,7 @@ class MockStrazad(
         if (bearerExpired(ex)) return@handle 401 to errorWithCode("device token expired", "token_expired")
         if (bearerRevoked(ex)) return@handle 401 to errorWithCode("device revoked", "device_revoked")
         bearerKey(ex) ?: return@handle 401 to error("bad device token")
+        appOutdated(ex)?.let { return@handle 426 to it }
 
         val list = buildJsonArray {
             pending.forEach { (id, row) ->
@@ -548,6 +623,8 @@ class MockStrazad(
         if (bearerExpired(ex)) return@handle 401 to errorWithCode("device token expired", "token_expired")
         if (bearerRevoked(ex)) return@handle 401 to errorWithCode("device revoked", "device_revoked")
         val publicKey = bearerKey(ex) ?: return@handle 401 to error("bad device token")
+        // Before the body is read, so an outdated app spends no challenge.
+        appOutdated(ex)?.let { return@handle 426 to it }
         val req = json.parseToJsonElement(body).jsonObject
 
         val requestId = req["request_id"]?.jsonPrimitive?.content ?: return@handle 400 to error("missing request_id")
@@ -638,7 +715,18 @@ class MockStrazad(
             )
         }
 
-        200 to buildJsonObject { put("state", state) }
+        // `renew_token: true` asks for a fresh token in the answer. It is not
+        // part of the signed message, and minting it ends the older tokens.
+        val renew = decideToken && (req["renew_token"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true
+        val deviceId = bearerToken(ex)?.let { tokenDeviceIds[it] }
+        200 to buildJsonObject {
+            put("state", state)
+            if (renew && deviceId != null) {
+                put("device_token", mintToken(deviceId, publicKey))
+                put("expires_in", tokenTtlSeconds)
+                put("project", projectRef())
+            }
+        }
     }
 
     /**
@@ -658,6 +746,7 @@ class MockStrazad(
         if (bearerExpired(ex)) return@handle 401 to errorWithCode("device token expired", "token_expired")
         if (bearerRevoked(ex)) return@handle 401 to errorWithCode("device revoked", "device_revoked")
         bearerKey(ex) ?: return@handle 401 to error("bad device token")
+        appOutdated(ex)?.let { return@handle 426 to it }
 
         // Keyset pagination: limit clamps at 200, the cursor is opaque, and a
         // malformed or stale cursor is 400 invalid_cursor. next_cursor is ""
@@ -820,6 +909,29 @@ class MockStrazad(
 
     fun tokenTtl(): Long = tokenTtlSeconds
 
+    /** Dev control: from now on pending, history and decide refuse an app below [build]. 0 turns it off. */
+    fun setMinAppBuild(build: Int) {
+        require(build >= 0) { "min app build must be 0 or more" }
+        minAppBuild = build
+    }
+
+    /**
+     * Dev control: false makes decide answer with the state alone and end no
+     * token, as a server without the token on a decision does. True restores it.
+     */
+    fun setDecideToken(on: Boolean) {
+        decideToken = on
+    }
+
+    /** Dev control: renames the deployment, as later enroll, refresh and decide answers report it. */
+    fun setProjectName(name: String) {
+        require(name.isNotBlank()) { "project name must not be blank" }
+        projectName = name
+    }
+
+    /** For tests: the approver calls this instance answered, oldest first. */
+    fun approverCalls(): List<Call> = callLog.toList()
+
     /**
      * Revokes a device, as an admin console would. Idempotent. Its bearer
      * tokens stop authenticating and its refresh attempts get `device_revoked`.
@@ -981,9 +1093,10 @@ nothing.</p>
         bearerToken(ex)?.let { devices[it] }
 
     /**
-     * True when the presented bearer is older than [tokenTtlSeconds] or was
-     * expired by [expireTokens]. Callers check this before revocation, as the
-     * real server does. An unknown token is not expired and gets a plain 401.
+     * True when the presented bearer is older than [tokenTtlSeconds], was
+     * expired by [expireTokens], or was replaced by a newer token of the same
+     * device. Callers check this before revocation, as the real server does.
+     * An unknown token is not expired and gets a plain 401.
      */
     private fun bearerExpired(ex: HttpExchange): Boolean {
         val token = bearerToken(ex) ?: return false
@@ -1046,6 +1159,91 @@ nothing.</p>
                 if (seconds == null || seconds <= 0) return@handle 400 to error("seconds must be a positive number")
                 setTokenTtl(seconds)
                 200 to buildJsonObject { put("token_ttl_seconds", tokenTtlSeconds) }
+            }
+            else -> 405 to error("POST to set, GET to read")
+        }
+    }
+
+    /** `POST /mock/min-app-build?build=N` calls [setMinAppBuild]; GET reads the value. */
+    private fun handleMinAppBuildControl(ex: HttpExchange) = ex.handle { _ ->
+        when (ex.requestMethod) {
+            "GET" -> 200 to buildJsonObject { put("min_app_build", minAppBuild) }
+            "POST" -> {
+                val build = queryParam(ex, "build")?.toIntOrNull()
+                if (build == null || build < 0) return@handle 400 to error("build must be 0 or more")
+                setMinAppBuild(build)
+                200 to buildJsonObject { put("min_app_build", minAppBuild) }
+            }
+            else -> 405 to error("POST to set, GET to read")
+        }
+    }
+
+    /**
+     * `GET /mock/bearer?serial=N` hands the bearer with mint number N to a
+     * test, so it can show that a replaced bearer is refused. Dev controls
+     * only, which the public review deployment never registers.
+     */
+    private fun handleBearerControl(ex: HttpExchange) = ex.handle { _ ->
+        if (ex.requestMethod != "GET") return@handle 405 to error("GET")
+        val serial = queryParam(ex, "serial")?.toIntOrNull()
+        val bearer = tokenSerials.entries.firstOrNull { it.value == serial }?.key
+            ?: return@handle 404 to error("no bearer with that serial")
+        200 to buildJsonObject { put("bearer", bearer) }
+    }
+
+    /**
+     * `POST /mock/seed?tool=app:tool_name&requester=NAME&ttl=SECONDS&args=issue`
+     * seeds a pending hold with [seedRequest] and answers its id. The
+     * requester defaults to nova and the window to an hour. With `args=issue`
+     * the hold carries [ISSUE_ARGS] with a rule and an agent reason to match,
+     * with `args=cut-issue` the same rule and reason with [CUT_ISSUE_ARGS],
+     * and without it no arguments.
+     */
+    private fun handleSeedControl(ex: HttpExchange) = ex.handle { _ ->
+        if (ex.requestMethod != "POST") return@handle 405 to error("POST")
+        val tool = queryParam(ex, "tool")?.takeIf { it.isNotBlank() } ?: return@handle 400 to error("tool is required")
+        val ttl = queryParam(ex, "ttl")?.let { it.toLongOrNull()?.takeIf { s -> s > 0 } ?: return@handle 400 to error("ttl must be a positive number") }
+        val requester = queryParam(ex, "requester")?.takeIf { it.isNotBlank() } ?: "nova"
+        val id = when (queryParam(ex, "args")) {
+            null -> seedRequest(tool = tool, requester = requester, ttlSeconds = ttl ?: 3600)
+            "issue" -> seedRequest(
+                tool = tool, requester = requester, ttlSeconds = ttl ?: 3600, argsPreview = ISSUE_ARGS,
+                ruleId = "issue-create-needs-human",
+                justification = "agent says: the nightly export failed again, filing it for the data team",
+            )
+            "cut-issue" -> seedRequest(
+                tool = tool, requester = requester, ttlSeconds = ttl ?: 3600, argsPreview = CUT_ISSUE_ARGS,
+                argsTruncated = true, argsBytes = 5210,
+                ruleId = "issue-create-needs-human",
+                justification = "agent says: the nightly export failed again, filing it for the data team",
+            )
+            else -> return@handle 400 to error("args must be issue or cut-issue")
+        }
+        200 to buildJsonObject { put("id", id) }
+    }
+
+    /** `POST /mock/decide-token?on=false` calls [setDecideToken]; GET reads the value. */
+    private fun handleDecideTokenControl(ex: HttpExchange) = ex.handle { _ ->
+        when (ex.requestMethod) {
+            "GET" -> 200 to buildJsonObject { put("decide_token", decideToken) }
+            "POST" -> {
+                val on = queryParam(ex, "on")?.toBooleanStrictOrNull() ?: return@handle 400 to error("on must be true or false")
+                setDecideToken(on)
+                200 to buildJsonObject { put("decide_token", decideToken) }
+            }
+            else -> 405 to error("POST to set, GET to read")
+        }
+    }
+
+    /** `POST /mock/project-name?name=Acme%20EU` calls [setProjectName] with the decoded name; GET reads it. */
+    private fun handleProjectNameControl(ex: HttpExchange) = ex.handle { _ ->
+        when (ex.requestMethod) {
+            "GET" -> 200 to buildJsonObject { put("project_name", projectName) }
+            "POST" -> {
+                val name = queryParam(ex, "name")?.let { runCatching { java.net.URLDecoder.decode(it, Charsets.UTF_8) }.getOrNull() }
+                if (name.isNullOrBlank()) return@handle 400 to error("name must not be blank")
+                setProjectName(name)
+                200 to buildJsonObject { put("project_name", projectName) }
             }
             else -> 405 to error("POST to set, GET to read")
         }
@@ -1133,9 +1331,41 @@ nothing.</p>
         responseBody.use { it.write(bytes) }
     }
 
-    /** Dev trace: one line per request, with no headers, bodies or tokens. */
+    /**
+     * Logs one request. An approver call is kept in [callLog] and traced with
+     * the two app headers and the mint number of its bearer. The trace shows
+     * a header only in its wire form, else `invalid`, or `-` when absent. It
+     * never shows a bearer, a body or any other header.
+     */
     private fun HttpExchange.trace(status: Int) {
-        if (devControls) println("${requestMethod} ${requestURI.path} -> $status")
+        val path = requestURI.path
+        if (!path.startsWith("/v1/approver/")) {
+            if (devControls) println("$requestMethod $path -> $status")
+            return
+        }
+        val call = Call(
+            method = requestMethod,
+            path = path,
+            status = status,
+            // Cut short, because the review deployment is public and the log is kept there too.
+            appVersion = requestHeaders.getFirst(APP_VERSION_HEADER)?.take(64),
+            appBuild = requestHeaders.getFirst(APP_BUILD_HEADER)?.take(64),
+            bearerSerial = bearerToken(this)?.let { tokenSerials[it] },
+        )
+        callLog.add(call)
+        while (callLog.size > CALL_LOG_CAP) callLog.pollFirst()
+        if (devControls) {
+            println(
+                "$requestMethod $path -> $status version=${shown(call.appVersion, VERSION_FORM)} " +
+                    "build=${shown(call.appBuild, BUILD_FORM)} bearer=${call.bearerSerial ?: "-"}",
+            )
+        }
+    }
+
+    private fun shown(value: String?, form: Regex): String = when {
+        value == null -> "-"
+        form.matches(value) -> value
+        else -> "invalid"
     }
 
     override fun close() {
@@ -1147,8 +1377,17 @@ nothing.</p>
     private companion object {
         const val TS_WINDOW_SECONDS = 300L
 
-        /** The real server's default token lifetime, 30 days. */
-        const val DEFAULT_TOKEN_TTL_SECONDS = 30L * 24 * 3600
+        /** The real server's default token lifetime, 7 days. */
+        const val DEFAULT_TOKEN_TTL_SECONDS = 7L * 24 * 3600
+
+        const val APP_VERSION_HEADER = "X-Straza-App-Version"
+        const val APP_BUILD_HEADER = "X-Straza-App-Build"
+
+        /** The wire forms of the two app headers. */
+        val VERSION_FORM = Regex("[A-Za-z0-9._+-]{1,32}")
+        val BUILD_FORM = Regex("[0-9]{1,9}")
+
+        const val CALL_LOG_CAP = 2_000
 
         /** The statuses [setOutage] accepts. The app backs off on 429 and 503. */
         val OUTAGE_STATUSES = setOf(429, 500, 502, 503, 504)
@@ -1166,6 +1405,29 @@ nothing.</p>
          */
         const val CHALLENGE_TTL_MILLIS = 15 * 60 * 1000L
         const val CHALLENGE_SWEEP_AT = 5_000
+
+        /**
+         * ISSUE_ARGS is the stored preview of a new issue whose body is a text
+         * of 13 lines, with its line breaks and tab escaped as the server
+         * writes them.
+         */
+        val ISSUE_ARGS = """{
+  "body": "## What happened\n\nThe nightly export stopped at the orders table.\n\nSteps to reproduce:\n1. Start the export job by hand.\n2. Wait for the orders table.\n3. Read the job log.\n\nLog line:\n\tERROR column region does not exist\n\nExpected: the export finishes and uploads the file.",
+  "repo": "nightjar/data-pipeline",
+  "title": "Nightly export stops at the orders table"
+}"""
+
+        /**
+         * CUT_ISSUE_ARGS is the stored preview of a new issue whose body of
+         * 5,038 bytes the server cut to fit 2,048: the whole entries first, then
+         * the body as a head, the mark of the 3,162 bytes left out, and a tail.
+         * The whole text was 5,210 bytes.
+         */
+        val CUT_ISSUE_ARGS = """{
+  "repo": "nightjar/data-pipeline",
+  "title": "Nightly export stops at the orders table",
+  "body": "## What happened\n\nThe nightly export stopped at the orders table on Monday, Tuesday and Wednesday night. Each run wrote the customers and the invoices files, then failed on the orders table, and no orders file reached the bucket. The data team found out from the empty dashboard the next morning.\n\n## Steps to reproduce\n\n1. Open the scheduler and start the export job by hand.\n2. Wait about twenty minutes, until the job reaches the orders table.\n3. Read the job log of that run. It ends with the error below.\n\n## Error\n\n\tERROR column region does not exist\n\tQUERY select id, customer_id, region, total from orders where updated_at is after the last export\n\n## What changed\n\nThe schema change of last Monday renamed the column region to sales_region in the orders table. The export query still names the old column. The customers and invoices queries do not use it, so those two files were written on every night.\n\n## Who is affected\n\nThe data team reads the orders file every morning for the sales dashboard, the stock forecast and the weekly report to the board. All three show the numbers of last Sunday until the export runs again. Finance also pulls the file on the first working day of the month.\n\n## Log of the last run\n\n02:00:01 customers: batch 1 read, 1000 rows in 10 ms, 0 skipped, cursor at row 5000, memory 210 MB\n02:00:18 customers: batch 2 read, 3919 rows in 41 ms, 0 skipped, cursor at row 10 ...[3162 bytes elided]... 7:57 orders: batch 29 read, 2732 rows in 68 ms, 0 skipped, cursor at row 145000, memory 214 MB\n02:41:17 orders: the query failed after 3 retries\n02:41:17 export stopped, 2 of 3 tables written\n\n## Expected\n\nThe export finishes, uploads the three files and posts the row counts to the data team's channel.\n\n## Proposed fix\n\nRename the column in the export query, run the export once by hand, and add a check that fails the deploy when a query names a column that is gone."
+}"""
 
         // Fictional requests shown in review mode, rotated by reviewTick.
         val REVIEW_HOLDS = listOf(

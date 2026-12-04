@@ -35,7 +35,7 @@ class ConvergenceTest {
         assertEquals(StartupDecision.Enroll, Convergence.onStartup(null, KeyState.Absent))
     }
 
-    /** A new fingerprint invalidates the device key, but the enrollment record survives. */
+    /** A removed screen lock invalidates the device key, but the enrollment record survives. */
     @Test
     fun `invalidated key converges instead of proceeding`() {
         val decision = Convergence.onStartup(enrollment, KeyState.Unusable("key permanently invalidated"))
@@ -86,6 +86,7 @@ class ConvergenceTest {
     fun `converge reasons say what happened and what to do`() {
         val invalidated = Convergence.onStartup(enrollment, KeyState.Unusable("x"))
         val reason = (invalidated as StartupDecision.Converge).reason
+        assertTrue(reason.contains("screen lock is removed"), "should name the cause on every phone")
         assertTrue(reason.contains("fingerprint", ignoreCase = true), "should name the likely cause")
         assertTrue(reason.contains("again", ignoreCase = true), "should say re-enrollment is needed")
     }

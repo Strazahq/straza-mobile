@@ -3,7 +3,9 @@ package dev.straza.approver
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import dev.straza.approver.shared.flow.ActivitySnapshot
 import java.io.File
+import java.io.IOException
 
 /**
  * Shares a CSV export of the Activity feed through the system share sheet.
@@ -15,11 +17,12 @@ import java.io.File
  */
 internal object ActivityExport {
 
-    fun share(context: Context, csv: String, subjectLabel: String) {
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+    /** share writes [csv] as [fileName] and opens the chooser. It returns false when either failed. */
+    fun share(context: Context, csv: String, fileName: String, subjectLabel: String): Boolean = try {
+        val dir = exportsDir(context).apply { mkdirs() }
         // Keep only the newest export.
         dir.listFiles()?.forEach { it.delete() }
-        val file = File(dir, "straza-activity.csv")
+        val file = File(dir, fileName)
         file.writeText(csv)
 
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -32,5 +35,23 @@ internal object ActivityExport {
         context.startActivity(
             Intent.createChooser(send, "Export activity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
+        true
+    } catch (_: IOException) {
+        false
+    } catch (_: RuntimeException) {
+        false
     }
+
+    /**
+     * sweep deletes the exports older than 15 minutes. The receiving app may
+     * read the file after the chooser has closed, so a newer one is kept.
+     */
+    fun sweep(context: Context) {
+        val now = System.currentTimeMillis()
+        exportsDir(context).listFiles()?.forEach {
+            if (ActivitySnapshot.isStaleExport(it.lastModified(), now)) it.delete()
+        }
+    }
+
+    private fun exportsDir(context: Context) = File(context.cacheDir, "exports")
 }

@@ -17,6 +17,7 @@ class RelativeTimeTest {
     fun `seconds ago reads as just now`() {
         assertEquals("just now", RelativeTime.label(NOW - 5, NOW))
         assertEquals("just now", RelativeTime.label(NOW - 44, NOW))
+        assertEquals("just now", RelativeTime.label(NOW - 59, NOW))
     }
 
     /** A server clock slightly ahead of the phone puts `then` in the future. */

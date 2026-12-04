@@ -72,12 +72,29 @@ object Expiry {
         }
     }
 
-    /** Ticket urgency: amber inside the final 24 hours. Not red, which is reserved for a denial. */
-    fun isTicketUrgent(expiresAtEpochSeconds: Long?, nowEpochSeconds: Long): Boolean {
-        val remaining = secondsRemaining(expiresAtEpochSeconds, nowEpochSeconds) ?: return false
-        return remaining in 1..TICKET_URGENT_THRESHOLD_SECONDS
+    /**
+     * compactLabel is the countdown on a list card: a hold reads `"1:36"` or
+     * `"1h 05m"`, a ticket `"19 h"`, `"6 d"` or `"45 min"`, and both read
+     * `"expired"` at zero. Null when there is no expiry to show.
+     */
+    fun compactLabel(expiresAtEpochSeconds: Long?, nowEpochSeconds: Long, isTicket: Boolean): String? {
+        val remaining = secondsRemaining(expiresAtEpochSeconds, nowEpochSeconds) ?: return null
+        if (remaining <= 0) return "expired"
+        if (isTicket) {
+            return when {
+                remaining >= 86_400 -> "${remaining / 86_400} d"
+                remaining >= 3600 -> "${remaining / 3600} h"
+                else -> "${(remaining / 60).coerceAtLeast(1)} min"
+            }
+        }
+        val minutes = (remaining % 3600) / 60
+        val seconds = remaining % 60
+        return if (remaining >= 3600) {
+            "${remaining / 3600}h ${minutes.toString().padStart(2, '0')}m"
+        } else {
+            "$minutes:${seconds.toString().padStart(2, '0')}"
+        }
     }
 
     private const val URGENT_THRESHOLD_SECONDS = 30L
-    private const val TICKET_URGENT_THRESHOLD_SECONDS = 86_400L // 24h
 }

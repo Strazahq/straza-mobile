@@ -18,6 +18,9 @@ keystore.properties
 *.iml
 .kotlin/
 
+# Core dumps
+core.[0-9]*
+
 # macOS / Xcode
 .DS_Store
 xcuserdata/

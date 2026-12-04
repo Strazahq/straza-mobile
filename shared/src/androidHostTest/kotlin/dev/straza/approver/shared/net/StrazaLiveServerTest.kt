@@ -49,7 +49,7 @@ class StrazaLiveServerTest {
             baseUrl != null && pin != null && enrollToken != null,
         )
         val spki = assertNotNull(SpkiPin.parse(pin!!), "the provided pin must be a valid sha256/ pin")
-        val client = StrazaClient(listOf(baseUrl!!), spki)
+        val client = StrazaClient(listOf(baseUrl!!), spki, AppBuild("0.0.0-test", 1))
 
         // The enroll token is a one-time token minted for this run.
         val enrolled = client.enroll(enrollToken!!, "live-host-test", devicePublicKey())
@@ -63,7 +63,7 @@ class StrazaLiveServerTest {
             ?: error("no decidable row staged - the harness should have created one")
 
         // The real server verifies this signature with ecdsa.VerifyASN1.
-        val state = client.decide(
+        val decided = client.decide(
             deviceToken = enrolled.deviceToken,
             requestId = request.id,
             verdict = Verdict.APPROVE,
@@ -71,9 +71,11 @@ class StrazaLiveServerTest {
             unixTs = now(),
             sign = ::sign,
         ).expectOk("decide")
-        assertEquals("approved", state)
+        assertEquals("approved", decided.state)
+        // A server that minted a fresh token has ended the one it replaced.
+        val bearer = decided.renewed?.deviceToken ?: enrolled.deviceToken
 
-        val resolved = client.history(enrolled.deviceToken).expectOk("history").items
+        val resolved = client.history(bearer).expectOk("history").items
             .single { it.id == request.id }
         assertEquals(ResolvedState.APPROVED, resolved.state)
         assertNotNull(resolved.decidedBy, "a decided row names its decider")
@@ -81,7 +83,7 @@ class StrazaLiveServerTest {
         // The challenge was consumed, so a replay of the same signed decision
         // is refused: 401 on the spent nonce, or 409 after a fresh fetch.
         val replay = client.decide(
-            deviceToken = enrolled.deviceToken,
+            deviceToken = bearer,
             requestId = request.id,
             verdict = Verdict.APPROVE,
             challenge = request.challenge,
@@ -95,13 +97,13 @@ class StrazaLiveServerTest {
 
         // FCM tokens are opaque and not host-validated, so a made-up one registers.
         val fcmToken = "fake-fcm-token-abc123"
-        client.registerPush(enrolled.deviceToken, PushKind.FCM, fcmToken).expectOk("registerPush")
-        client.unregisterPush(enrolled.deviceToken, PushKind.FCM, fcmToken).expectOk("unregisterPush")
+        client.registerPush(bearer, PushKind.FCM, fcmToken).expectOk("registerPush")
+        client.unregisterPush(bearer, PushKind.FCM, fcmToken).expectOk("unregisterPush")
 
         // A UnifiedPush endpoint whose host is not in the server's
         // approval.push.allowedPushHosts is refused. An empty allowlist refuses
         // every UnifiedPush route.
-        val rejected = client.registerPush(enrolled.deviceToken, PushKind.UNIFIEDPUSH, "https://ntfy.example/live")
+        val rejected = client.registerPush(bearer, PushKind.UNIFIEDPUSH, "https://ntfy.example/live")
         assertTrue(
             rejected !is ApiResult.Ok,
             "an un-allowlisted UnifiedPush endpoint must be refused, got $rejected",

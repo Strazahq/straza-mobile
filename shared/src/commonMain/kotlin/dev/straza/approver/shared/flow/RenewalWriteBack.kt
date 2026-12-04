@@ -1,5 +1,6 @@
 package dev.straza.approver.shared.flow
 
+import dev.straza.approver.shared.net.RenewedToken
 import dev.straza.approver.shared.security.Enrollment
 import dev.straza.approver.shared.security.SecureStore
 import dev.straza.approver.shared.security.projectKey
@@ -21,20 +22,27 @@ sealed interface RenewalWriteBack {
 }
 
 object RenewalWriteBacks {
+    /**
+     * persist writes [renewed]'s token, and the server's name for the
+     * deployment when the answer names the project id this pairing is keyed
+     * on with a non-blank name. A pairing keyed by its host takes no name.
+     */
     fun persist(
         store: SecureStore,
         bound: Enrollment,
-        deviceToken: String,
-        expiresInSeconds: Long,
+        renewed: RenewedToken,
         nowEpochSeconds: Long,
     ): RenewalWriteBack {
         val current = store.find(projectKey(bound)) ?: return RenewalWriteBack.Dropped
         if (current.approverDeviceId != bound.approverDeviceId) return RenewalWriteBack.Dropped
-        val renewed = current.copy(
-            deviceToken = deviceToken,
-            tokenExpiresAtEpochSeconds = expiresInSeconds.takeIf { it > 0 }?.let { nowEpochSeconds + it },
+        val serverName = renewed.project
+            ?.takeIf { it.id.isNotBlank() && it.id == current.projectId && it.name.isNotBlank() }?.name
+        val updated = current.copy(
+            deviceToken = renewed.deviceToken,
+            tokenExpiresAtEpochSeconds = renewed.expiresInSeconds.takeIf { it > 0 }?.let { nowEpochSeconds + it },
+            projectName = serverName ?: current.projectName,
         )
-        store.update(renewed)
-        return RenewalWriteBack.Applied(renewed)
+        store.update(updated)
+        return RenewalWriteBack.Applied(updated)
     }
 }

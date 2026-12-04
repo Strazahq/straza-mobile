@@ -9,26 +9,41 @@ import kotlin.concurrent.Volatile
 import kotlin.io.encoding.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /**
+ * AppBuild is this app's version name and build number, sent on every
+ * approver call. The server judges [build] against its minimum and ignores a
+ * [version] it cannot read, so both are sent as they are.
+ */
+data class AppBuild(val version: String, val build: Int)
+
+/**
  * The approver protocol: request shapes, response parsing, status mapping and
  * multi-server failover, over a [PinnedTransport] that performs one pinned
  * HTTPS exchange. The Android and iOS transports share this class. [platform]
- * is the `device.platform` label sent at enrollment ("android", "ios").
+ * is the `device.platform` label sent at enrollment ("android", "ios"), and
+ * [app] goes out as the `X-Straza-App-Version` and `X-Straza-App-Build`
+ * headers of every call.
  */
 class StrazaApi(
     private val transport: PinnedTransport,
     private val servers: List<String>,
     private val platform: String,
+    app: AppBuild,
 ) : ApprovalApi {
 
     private val json = Json { ignoreUnknownKeys = true }
+
+    private val appHeaders = mapOf("X-Straza-App-Version" to app.version, "X-Straza-App-Build" to app.build.toString())
 
     /** The server that last answered, tried first next time. Phones move on and off the VPN. */
     @Volatile
@@ -62,10 +77,7 @@ class StrazaApi(
                 approverDeviceId = obj["approver_device_id"]!!.jsonPrimitive.content,
                 deviceToken = obj["device_token"]!!.jsonPrimitive.content,
                 expiresInSeconds = obj["expires_in"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L,
-                project = obj["project"]?.jsonObject?.let { p ->
-                    val id = p["id"]?.jsonPrimitive?.content
-                    if (id.isNullOrBlank()) null else ProjectRef(id, p["name"]?.jsonPrimitive?.content ?: "")
-                },
+                project = projectOf(obj["project"]),
                 // Blank or absent means the deployment has no Web Push key.
                 webpushVapidPublicKey = obj["webpush"]?.jsonObject
                     ?.get("vapid_public_key")?.jsonPrimitive?.content?.takeIf { k -> k.isNotBlank() },
@@ -91,6 +103,18 @@ class StrazaApi(
             return null
         }
         return FcmAppConfig(projectId = projectId, appId = appId, apiKey = apiKey, senderId = senderId)
+    }
+
+    /**
+     * projectOf reads the `project` of an answer, or null when it is not an
+     * object or its `id` is not a non-blank string. A `name` that is not a
+     * string reads as blank. Nothing here can fail the answer it came in.
+     */
+    private fun projectOf(element: JsonElement?): ProjectRef? {
+        val p = element as? JsonObject ?: return null
+        val id = (p["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (id.isNullOrBlank()) return null
+        return ProjectRef(id, (p["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty())
     }
 
     override suspend fun pending(deviceToken: String): ApiResult<List<PendingRequest>> =
@@ -173,7 +197,7 @@ class StrazaApi(
         unixTs: Long,
         reason: String?,
         sign: suspend (ByteArray) -> ByteArray,
-    ): ApiResult<String> {
+    ): ApiResult<DecideAnswer> {
         // The message and the body both derive from the one nullable reason:
         // null gives the 4-line message and no `reason` field, non-null gives
         // the 5-line message and the field.
@@ -187,11 +211,26 @@ class StrazaApi(
             put("signature", signature)
             put("ts", unixTs)
             reason?.let { put("reason", it) }
+            // Outside the signed message: it asks for a token, it decides nothing.
+            put("renew_token", true)
         }
 
         return request("/v1/approver/decide", "POST", body.toString(), deviceToken).map {
-            json.parseToJsonElement(it).jsonObject["state"]!!.jsonPrimitive.content
+            val obj = json.parseToJsonElement(it).jsonObject
+            DecideAnswer(state = obj["state"]!!.jsonPrimitive.content, renewed = renewedTokenOf(obj))
         }
+    }
+
+    /**
+     * The fresh token of a decide answer, or null when `device_token` is
+     * absent, blank or not a JSON string. A missing or malformed `expires_in`
+     * reads as 0. Nothing here can fail the decision the answer records.
+     */
+    private fun renewedTokenOf(obj: JsonObject): RenewedToken? {
+        val token = (obj["device_token"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (token.isNullOrBlank()) return null
+        val expiresIn = (obj["expires_in"] as? JsonPrimitive)?.content?.toLongOrNull()?.takeIf { it > 0 } ?: 0L
+        return RenewedToken(token, expiresIn, projectOf(obj["project"]))
     }
 
     override suspend fun renewToken(
@@ -229,13 +268,15 @@ class StrazaApi(
             RenewedToken(
                 deviceToken = obj["device_token"]!!.jsonPrimitive.content,
                 expiresInSeconds = obj["expires_in"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L,
+                project = projectOf(obj["project"]),
             )
         }
     }
 
     /**
      * Re-types a non-Ok result for a different payload type. The refresh flow
-     * has no 409, so a stray [ApiResult.AlreadyResolved] becomes a server error.
+     * has no 409 and no 426, so a stray [ApiResult.AlreadyResolved] or
+     * [ApiResult.AppOutdated] becomes a server error.
      */
     private fun failureOf(result: ApiResult<String>): ApiResult<Nothing> = when (result) {
         is ApiResult.Unauthorized -> result
@@ -243,6 +284,7 @@ class StrazaApi(
         is ApiResult.Untrusted -> result
         is ApiResult.ServerError -> result
         is ApiResult.AlreadyResolved -> ApiResult.ServerError(409)
+        is ApiResult.AppOutdated -> ApiResult.ServerError(426)
         is ApiResult.Ok -> throw IllegalStateException("not a failure")
     }
 
@@ -267,7 +309,7 @@ class StrazaApi(
         var untrusted: String? = null
 
         for (server in ordered) {
-            when (val outcome = transport.exchange(server, path, method, body, bearer)) {
+            when (val outcome = transport.exchange(server, path, method, body, bearer, appHeaders)) {
                 is HttpOutcome.Unreachable -> lastFailure = outcome.reason
                 is HttpOutcome.Untrusted -> untrusted = outcome.reason
                 is HttpOutcome.Answer -> {
@@ -283,10 +325,29 @@ class StrazaApi(
     private fun interpret(answer: HttpOutcome.Answer): ApiResult<String> = when {
         answer.status == 401 -> ApiResult.Unauthorized(authRejectionOf(answer.body))
         // Mapped from the status alone: older servers send no code on a 403.
-        answer.status == 403 -> ApiResult.Unauthorized(AuthRejection.FORBIDDEN)
+        answer.status == 403 -> ApiResult.Unauthorized(AuthRejection.FORBIDDEN, errorTextOf(answer.body))
         answer.status == 409 -> ApiResult.AlreadyResolved(stateOf(answer.body))
+        answer.status == 426 -> appOutdatedOf(answer.body)
+            ?: ApiResult.ServerError(426, errorTextOf(answer.body), answer.retryAfterSeconds)
         answer.status >= 400 -> ApiResult.ServerError(answer.status, errorTextOf(answer.body), answer.retryAfterSeconds)
         else -> ApiResult.Ok(answer.body)
+    }
+
+    /**
+     * The outdated-app answer of a 426 envelope whose `code` is
+     * `app_outdated`, or null for any other body. Its `error` sentence is not
+     * kept: the app words that screen itself.
+     */
+    private fun appOutdatedOf(payload: String): ApiResult.AppOutdated? = try {
+        val obj = json.parseToJsonElement(payload).jsonObject
+        if (obj["code"]?.jsonPrimitive?.content != "app_outdated") {
+            null
+        } else {
+            val min = (obj["min_app_build"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+            ApiResult.AppOutdated(min?.takeIf { it > 0 })
+        }
+    } catch (_: Exception) {
+        null
     }
 
     private fun stateOf(payload: String): String = try {
@@ -295,9 +356,9 @@ class StrazaApi(
         "resolved"
     }
 
-    /** The `error` text of an error envelope, or null if it is absent or the body does not parse. */
+    /** The `error` string of an error envelope, or null if it is absent, not a string, or the body does not parse. */
     private fun errorTextOf(payload: String): String? = try {
-        json.parseToJsonElement(payload).jsonObject["error"]?.jsonPrimitive?.content
+        json.parseToJsonElement(payload).jsonObject["error"]?.jsonPrimitive?.takeIf { it.isString }?.content
     } catch (_: Exception) {
         null
     }
@@ -327,25 +388,46 @@ class StrazaApi(
         is ApiResult.Unreachable -> this
         is ApiResult.Untrusted -> this
         is ApiResult.ServerError -> this
+        is ApiResult.AppOutdated -> this
     }
 
     // Response parsing
 
     /**
-     * Three renderings of one `summary`: the `app:toolName` label kept for the
-     * CSV export, the humanized title, and the machine identity.
+     * The renderings of one `summary`: the `app:toolName` label kept for the
+     * CSV export, the humanized title, the machine identity, the card title and
+     * app, the raw tool name, whether the row's `lane` puts the call on the
+     * agent's machine, and the raw kind and lane.
      */
-    private class ToolNames(val label: String, val title: String, val wire: String)
+    private class ToolNames(
+        val label: String,
+        val title: String,
+        val wire: String,
+        val action: String,
+        val app: String,
+        val toolName: String,
+        val onAgentMachine: Boolean,
+        val kind: String,
+        val lane: String,
+    )
 
     private fun toolNamesOf(obj: JsonObject): ToolNames {
         val summary = obj["summary"]?.jsonObject
         val tool = summary?.get("tool")?.jsonPrimitive?.content.orEmpty()
         val app = summary?.get("app")?.jsonPrimitive?.content.orEmpty()
         val toolName = summary?.get("tool_name")?.jsonPrimitive?.content.orEmpty()
+        // Absent on servers that predate the field, which then claim nothing.
+        val lane = obj["lane"]?.jsonPrimitive?.content.orEmpty()
         return ToolNames(
             label = SummaryLabel.of(tool, app, toolName),
             title = SummaryText.title(tool, app, toolName),
             wire = SummaryText.wire(tool, app, toolName),
+            action = SummaryText.action(tool, toolName),
+            app = app,
+            toolName = toolName,
+            onAgentMachine = SummaryText.runsOnAgentMachine(tool, lane),
+            kind = tool,
+            lane = lane,
         )
     }
 
@@ -359,6 +441,12 @@ class StrazaApi(
             toolLabel = names.label,
             toolTitle = names.title,
             toolWire = names.wire,
+            actionTitle = names.action,
+            app = names.app,
+            toolName = names.toolName,
+            runsOnAgentMachine = names.onAgentMachine,
+            kind = names.kind,
+            lane = names.lane,
             sessionId = obj["session_id"]?.jsonPrimitive?.content.orEmpty(),
             harness = obj["harness"]?.jsonPrimitive?.content.orEmpty(),
             ruleId = obj["rule_id"]?.jsonPrimitive?.content.orEmpty(),
@@ -392,6 +480,10 @@ class StrazaApi(
             toolLabel = names.label,
             toolTitle = names.title,
             toolWire = names.wire,
+            actionTitle = names.action,
+            app = names.app,
+            kind = names.kind,
+            lane = names.lane,
             sessionId = obj["session_id"]?.jsonPrimitive?.content.orEmpty(),
             harness = obj["harness"]?.jsonPrimitive?.content.orEmpty(),
             ruleId = obj["rule_id"]?.jsonPrimitive?.content.orEmpty(),

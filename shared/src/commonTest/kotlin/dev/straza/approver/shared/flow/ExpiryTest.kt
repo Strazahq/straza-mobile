@@ -95,11 +95,41 @@ class ExpiryTest {
     }
 
     @Test
-    fun `a ticket is urgent only inside the final 24h and never red`() {
-        assertTrue(Expiry.isTicketUrgent(NOW + 23 * 3600, NOW), "23h out ⇒ amber")
-        assertTrue(Expiry.isTicketUrgent(NOW + 86_400, NOW), "exactly 24h ⇒ amber")
-        assertFalse(Expiry.isTicketUrgent(NOW + 86_401, NOW), "just over 24h ⇒ calm")
-        assertFalse(Expiry.isTicketUrgent(NOW + 6 * 86_400, NOW), "6 days out ⇒ calm")
-        assertFalse(Expiry.isTicketUrgent(NOW, NOW), "already gone is not 'urgent'")
+    fun `compact label has nothing to show without an expiry`() {
+        assertNull(Expiry.compactLabel(null, NOW, isTicket = false))
+        assertNull(Expiry.compactLabel(null, NOW, isTicket = true))
+    }
+
+    @Test
+    fun `compact label reads expired at and past zero for both classes`() {
+        for (ticket in listOf(false, true)) {
+            assertEquals("expired", Expiry.compactLabel(NOW, NOW, ticket))
+            assertEquals("expired", Expiry.compactLabel(NOW - 90, NOW, ticket))
+        }
+    }
+
+    @Test
+    fun `a hold under an hour counts minutes and seconds`() {
+        assertEquals("1:36", Expiry.compactLabel(NOW + 96, NOW, isTicket = false))
+        assertEquals("0:22", Expiry.compactLabel(NOW + 22, NOW, isTicket = false))
+        assertEquals("0:01", Expiry.compactLabel(NOW + 1, NOW, isTicket = false))
+        assertEquals("59:59", Expiry.compactLabel(NOW + 3599, NOW, isTicket = false))
+    }
+
+    @Test
+    fun `a hold of an hour or more counts hours and padded minutes`() {
+        assertEquals("1h 00m", Expiry.compactLabel(NOW + 3600, NOW, isTicket = false))
+        assertEquals("1h 05m", Expiry.compactLabel(NOW + 3900 + 59, NOW, isTicket = false))
+        assertEquals("26h 30m", Expiry.compactLabel(NOW + 26 * 3600 + 1800, NOW, isTicket = false))
+    }
+
+    @Test
+    fun `a ticket shows its largest unit and never seconds`() {
+        assertEquals("6 d", Expiry.compactLabel(NOW + 6 * 86_400 + 4000, NOW, isTicket = true))
+        assertEquals("1 d", Expiry.compactLabel(NOW + 86_400, NOW, isTicket = true))
+        assertEquals("23 h", Expiry.compactLabel(NOW + 86_399, NOW, isTicket = true))
+        assertEquals("19 h", Expiry.compactLabel(NOW + 19 * 3600 + 120, NOW, isTicket = true))
+        assertEquals("59 min", Expiry.compactLabel(NOW + 3599, NOW, isTicket = true))
+        assertEquals("1 min", Expiry.compactLabel(NOW + 20, NOW, isTicket = true))
     }
 }

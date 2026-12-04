@@ -210,6 +210,8 @@ class PushRoutingTest {
         assertTrue(PushRouteStatus.of(up, ApiResult.Unreachable("timeout")) is PushRouteStatus.Unreached)
         assertTrue(PushRouteStatus.of(up, ApiResult.Untrusted("pin mismatch")) is PushRouteStatus.Unreached)
         assertTrue(PushRouteStatus.of(up, ApiResult.Unauthorized()) is PushRouteStatus.Unreached)
+        // The push routes never answer app_outdated, so a stray one reads as any other server error.
+        assertEquals(PushRouteStatus.Unreached("server error 426"), PushRouteStatus.of(up, ApiResult.AppOutdated(29)))
     }
 
     // FCM availability. A play build without google-services.json is supported,

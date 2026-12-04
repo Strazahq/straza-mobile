@@ -23,13 +23,19 @@ class RenewalNoticeTest {
     }
 
     @Test
+    fun `a fresh seven day token shows nothing`() {
+        assertNull(RenewalNotices.of(now + 7 * day, now))
+        assertNull(RenewalNotices.of(now + 3 * day, now))
+    }
+
+    @Test
     fun `inside the window names the days left`() {
-        val three = assertNotNull(RenewalNotices.of(now + 3 * day, now))
-        assertEquals(3, three.daysLeft)
-        assertTrue(three.body.contains("3 days"), three.body)
-        // The notice is still shown at the window edge, seven days out.
-        val seven = assertNotNull(RenewalNotices.of(now + RenewalNotices.WINDOW_SECONDS, now))
-        assertEquals(7, seven.daysLeft)
+        val two = assertNotNull(RenewalNotices.of(now + day + 3600, now))
+        assertEquals(2, two.daysLeft)
+        assertTrue(two.body.contains("2 days"), two.body)
+        // The notice is still shown at the window edge, two days out.
+        val edge = assertNotNull(RenewalNotices.of(now + RenewalNotices.WINDOW_SECONDS, now))
+        assertEquals(2, edge.daysLeft)
     }
 
     @Test

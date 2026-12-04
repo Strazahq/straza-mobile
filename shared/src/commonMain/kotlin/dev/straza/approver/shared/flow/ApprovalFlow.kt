@@ -4,6 +4,7 @@ import dev.straza.approver.shared.net.ApiResult
 import dev.straza.approver.shared.net.ApprovalApi
 import dev.straza.approver.shared.net.AuthRejection
 import dev.straza.approver.shared.net.PendingRequest
+import dev.straza.approver.shared.net.RenewedToken
 import dev.straza.approver.shared.net.ResolvedRequest
 import dev.straza.approver.shared.protocol.ReasonValidation
 import dev.straza.approver.shared.protocol.Verdict
@@ -56,6 +57,14 @@ sealed interface ApprovalScreen {
      * pairing works again once the server restores the user.
      */
     data class Suspended(val reason: String) : ApprovalScreen
+
+    /**
+     * The deployment refused this build as too old (426 `app_outdated`). The
+     * key and the record are kept, and the poll fetches nothing until the
+     * person checks again or the app returns to the foreground. [minBuild] is
+     * the lowest build the deployment accepts, or null when it did not say.
+     */
+    data class UpdateRequired(val minBuild: Int?) : ApprovalScreen
 }
 
 /**
@@ -78,7 +87,11 @@ sealed interface ActivityScreen {
 }
 
 sealed interface DecisionOutcome {
-    data class Recorded(val state: String) : DecisionOutcome
+    /**
+     * The server recorded the decision. [renewed] is the token it minted in
+     * place of the bearer, which it has already ended, or null.
+     */
+    data class Recorded(val state: String, val renewed: RenewedToken? = null) : DecisionOutcome
 
     /** Resolved elsewhere, or a double-tap. Show [state]; this is not an error. */
     data class AlreadyResolved(val state: String) : DecisionOutcome
@@ -87,6 +100,13 @@ sealed interface DecisionOutcome {
     data class NotSigned(val reason: String) : DecisionOutcome
 
     data class Failed(val reason: String) : DecisionOutcome
+
+    /**
+     * Signed and sent, or possibly sent, and no answer came back. The server
+     * may have recorded the decision, so the controller asks it what became of
+     * the request; see [UnconfirmedDecision].
+     */
+    data class Unconfirmed(val reason: String) : DecisionOutcome
 
     /**
      * The decision was signed but could not be delivered: the server did not
@@ -102,6 +122,9 @@ sealed interface DecisionOutcome {
     data object RenewNeeded : DecisionOutcome
 
     data object Revoked : DecisionOutcome
+
+    /** Signed, but the deployment refused this build as too old. Nothing was recorded, and the key is untouched. */
+    data class UpdateRequired(val minBuild: Int?) : DecisionOutcome
 }
 
 /**
@@ -155,6 +178,7 @@ class ApprovalFlow(
             )
             // A pending fetch has no 409. Treat it as unusable, not as a list.
             is ApiResult.AlreadyResolved -> ApprovalScreen.CannotReach("unexpected server response")
+            is ApiResult.AppOutdated -> ApprovalScreen.UpdateRequired(result.minBuild)
         }
 
     /**
@@ -178,12 +202,15 @@ class ApprovalFlow(
                 result.reason == AuthRejection.FORBIDDEN ->
                     ActivityScreen.CannotReach("You're not authorized on this deployment any more.")
                 else ->
-                    ActivityScreen.CannotReach("This pairing needs to be renewed. See the Decide tab.")
+                    ActivityScreen.CannotReach("This pairing needs to be renewed. See the To decide tab.")
             }
             is ApiResult.Unreachable -> ActivityScreen.CannotReach(result.reason)
             is ApiResult.Untrusted -> ActivityScreen.Untrusted(result.reason)
             is ApiResult.ServerError -> ActivityScreen.CannotReach(serverErrorReason(result))
             is ApiResult.AlreadyResolved -> ActivityScreen.CannotReach("unexpected server response")
+            // As for renewal, the To decide tab owns the screen that explains it.
+            is ApiResult.AppOutdated ->
+                ActivityScreen.CannotReach("This app is too old for this deployment. See the To decide tab.")
         }
 
     /**
@@ -237,8 +264,9 @@ class ApprovalFlow(
             signatureFailure?.let { return DecisionOutcome.NotSigned(it) }
 
             when (result) {
-                is ApiResult.Ok -> DecisionOutcome.Recorded(result.value)
+                is ApiResult.Ok -> DecisionOutcome.Recorded(result.value.state, result.value.renewed)
                 is ApiResult.AlreadyResolved -> DecisionOutcome.AlreadyResolved(result.state)
+                is ApiResult.AppOutdated -> DecisionOutcome.UpdateRequired(result.minBuild)
                 // A stale `ts` (clock skew), a bad signature or a spent challenge
                 // arrives as `challenge_rejected` from a current server and
                 // uncoded from an older one; both are recoverable. Only
@@ -253,7 +281,8 @@ class ApprovalFlow(
                         DecisionOutcome.Failed("your account is inactive on this deployment")
                     AuthRejection.FORBIDDEN ->
                         DecisionOutcome.Failed(
-                            "you're not authorized to decide this request any more (a role change?)",
+                            result.message?.takeIf(::showableRefusal)
+                                ?: "you're not authorized to decide this request any more (a role change?)",
                         )
                     AuthRejection.CHALLENGE_REJECTED,
                     AuthRejection.UNKNOWN,
@@ -267,7 +296,7 @@ class ApprovalFlow(
                     AuthRejection.MISSING_TOKEN,
                     -> DecisionOutcome.RenewNeeded
                 }
-                is ApiResult.Unreachable -> DecisionOutcome.Failed(result.reason)
+                is ApiResult.Unreachable -> DecisionOutcome.Unconfirmed(result.reason)
                 is ApiResult.Untrusted -> DecisionOutcome.Untrusted(result.reason)
                 // 404 and 410 mean the request is gone or expired, not an outage.
                 is ApiResult.ServerError -> DecisionOutcome.Failed(
@@ -297,6 +326,13 @@ class ApprovalFlow(
         private fun readResolve(): Any = AbortDecision
     }
 }
+
+/** The longest refusal sentence from the server that the decide notice shows. */
+private const val MAX_REFUSAL_CHARS = 300
+
+/** showableRefusal is true when a 403 sentence from the server can be shown as it is. */
+private fun showableRefusal(text: String): Boolean =
+    text.isNotBlank() && text.length <= MAX_REFUSAL_CHARS && DrawableText.isDrawable(text)
 
 /** Poll pause when the server answers 429/503 without a usable `Retry-After`. */
 const val SERVER_BACKOFF_SECONDS = 60

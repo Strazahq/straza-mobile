@@ -2,6 +2,7 @@ package dev.straza.approver.shared.net
 
 import dev.straza.approver.mock.MockStrazad
 import dev.straza.approver.shared.protocol.EnrollmentQr
+import dev.straza.approver.shared.protocol.ProjectRef
 import dev.straza.approver.shared.protocol.SpkiPin
 import dev.straza.approver.shared.protocol.Verdict
 import dev.straza.approver.shared.push.PushRegistrar
@@ -9,11 +10,13 @@ import dev.straza.approver.shared.push.PushRoute
 import dev.straza.approver.shared.security.DevicePublicKey
 import dev.straza.approver.shared.security.KeySecurityLevel
 import java.io.File
+import java.net.URL
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
+import javax.net.ssl.HttpsURLConnection
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -57,9 +60,16 @@ class StrazaClientIntegrationTest {
         }
 
     private fun client(pin: SpkiPin? = SpkiPin.parse(mock.spkiPin)) =
-        StrazaClient(listOf(mock.baseUrl()), pin)
+        StrazaClient(listOf(mock.baseUrl()), pin, TEST_APP)
+
+    /** For the tests that read the code of a 401 to a request with a body. See [BufferedBodyTransport]. */
+    private fun codeReadingClient() =
+        StrazaApi(BufferedBodyTransport(SpkiPin.parse(mock.spkiPin)!!), listOf(mock.baseUrl()), "android", TEST_APP)
 
     private companion object {
+        /** A fixed app identity, so a test can find it in the mock's call log. */
+        val TEST_APP = AppBuild("0.0.0-test", 1)
+
         /** Not a real VAPID key: the app relays the value without validating it. */
         const val TEST_VAPID = "BExampleDeploymentVapidPublicKey"
 
@@ -75,7 +85,7 @@ class StrazaClientIntegrationTest {
     fun `enroll, fetch pending, and decide round trip`() = runTest {
         val payload = (EnrollmentQr.parse(mock.qrPayload()) as EnrollmentQr.Result.Ok).payload
         val requestId = mock.seedRequest()
-        val client = StrazaClient(payload)
+        val client = StrazaClient(payload, TEST_APP)
 
         val enrolled = client.enroll(payload.enrollToken, "test-device", devicePublicKey())
             .expectOk("enroll")
@@ -93,9 +103,90 @@ class StrazaClientIntegrationTest {
             challenge = request.challenge,
             unixTs = System.currentTimeMillis() / 1000,
             sign = ::sign,
-        ).expectOk("decide")
+        ).expectOk("decide").state
 
         assertEquals("approved", state)
+    }
+
+    @Test
+    fun `every call reaches the server with the app version and build`() = runTest {
+        val client = client()
+        val requestId = mock.seedRequest()
+        val enrolled = client.enroll("test-enroll-token", "d", devicePublicKey()).expectOk("enroll")
+        val request = client.pending(enrolled.deviceToken).expectOk("pending").single { it.id == requestId }
+        val decided = client.decide(enrolled.deviceToken, requestId, Verdict.APPROVE, request.challenge, now(), sign = ::sign)
+            .expectOk("decide")
+        val token = assertNotNull(decided.renewed).deviceToken
+        client.history(token).expectOk("history")
+        client.registerPush(token, PushKind.FCM, "fcm-token").expectOk("register")
+        client.unregisterPush(token, PushKind.FCM, "fcm-token").expectOk("unregister")
+        val renewed = client.renewToken(enrolled.approverDeviceId, ::sign).expectOk("renew")
+        client.unenroll(renewed.deviceToken).expectOk("unenroll")
+
+        val calls = mock.approverCalls()
+        assertEquals(9, calls.size, calls.joinToString { "${it.method} ${it.path}" })
+        for (call in calls) {
+            assertEquals("0.0.0-test" to "1", call.appVersion to call.appBuild, "${call.method} ${call.path}")
+        }
+    }
+
+    @Test
+    fun `a signed decision returns a fresh token and ends the old one`() = runTest {
+        val client = client()
+        val requestId = mock.seedRequest()
+        val enrolled = client.enroll("test-enroll-token", "d", devicePublicKey()).expectOk("enroll")
+        val request = client.pending(enrolled.deviceToken).expectOk("pending").single { it.id == requestId }
+
+        val decided = client.decide(enrolled.deviceToken, requestId, Verdict.DENY, request.challenge, now(), sign = ::sign)
+            .expectOk("decide")
+        assertEquals("denied", decided.state)
+        val fresh = assertNotNull(decided.renewed, "the answer must carry the fresh token")
+        assertEquals(mock.tokenTtl(), fresh.expiresInSeconds)
+
+        val ended = client.pending(enrolled.deviceToken)
+        assertIs<ApiResult.Unauthorized>(ended)
+        assertEquals(AuthRejection.TOKEN_EXPIRED, ended.reason)
+        client.pending(fresh.deviceToken).expectOk("pending with the fresh token")
+    }
+
+    @Test
+    fun `a renamed deployment reaches the app with a decision's token and with a renewal`() = runTest {
+        val client = client()
+        val requestId = mock.seedRequest()
+        val enrolled = client.enroll("test-enroll-token", "d", devicePublicKey()).expectOk("enroll")
+        assertEquals(ProjectRef("prj_mock", "Mock Straza"), enrolled.project)
+        val request = client.pending(enrolled.deviceToken).expectOk("pending").single { it.id == requestId }
+
+        mock.setProjectName("Acme EU")
+        val decided = client.decide(enrolled.deviceToken, requestId, Verdict.DENY, request.challenge, now(), sign = ::sign)
+            .expectOk("decide")
+        assertEquals(ProjectRef("prj_mock", "Acme EU"), assertNotNull(decided.renewed).project)
+
+        mock.setProjectName("Acme")
+        assertEquals(ProjectRef("prj_mock", "Acme"), client.renewToken(enrolled.approverDeviceId, ::sign).expectOk("renew").project)
+    }
+
+    @Test
+    fun `an outdated build is refused on pending, history and decide and nowhere else`() = runTest {
+        val client = client()
+        val requestId = mock.seedRequest()
+        val enrolled = client.enroll("test-enroll-token", "d", devicePublicKey()).expectOk("enroll")
+        val request = client.pending(enrolled.deviceToken).expectOk("pending").single { it.id == requestId }
+
+        mock.setMinAppBuild(TEST_APP.build + 1)
+        assertEquals(ApiResult.AppOutdated(TEST_APP.build + 1), client.pending(enrolled.deviceToken))
+        assertEquals(ApiResult.AppOutdated(TEST_APP.build + 1), client.history(enrolled.deviceToken))
+        assertEquals(
+            ApiResult.AppOutdated(TEST_APP.build + 1),
+            client.decide(enrolled.deviceToken, requestId, Verdict.APPROVE, request.challenge, now(), sign = ::sign),
+        )
+        client.registerPush(enrolled.deviceToken, PushKind.FCM, "fcm-token").expectOk("register while outdated")
+        val renewed = client.renewToken(enrolled.approverDeviceId, ::sign).expectOk("renew while outdated")
+
+        mock.setMinAppBuild(0)
+        val stillPending = client.pending(renewed.deviceToken).expectOk("pending once the minimum is off")
+        assertTrue(stillPending.any { it.id == requestId }, "the refused decision must not be recorded")
+        client.unenroll(renewed.deviceToken).expectOk("unenroll")
     }
 
     @Test
@@ -132,9 +223,10 @@ class StrazaClientIntegrationTest {
         val token = client.enroll("test-enroll-token", "d", devicePublicKey()).expectOk("enroll").deviceToken
         val request = client.pending(token).expectOk("pending").single { it.id == requestId }
 
-        client.decide(token, requestId, Verdict.APPROVE, request.challenge, now(), sign = ::sign).expectOk("decide")
+        val fresh = client.decide(token, requestId, Verdict.APPROVE, request.challenge, now(), sign = ::sign)
+            .expectOk("decide").renewed?.deviceToken ?: token
 
-        val resolved = client.history(token).expectOk("history").items.single { it.id == requestId }
+        val resolved = client.history(fresh).expectOk("history").items.single { it.id == requestId }
         assertEquals(ResolvedState.APPROVED, resolved.state)
         assertEquals("midpoint:disable_user", resolved.toolLabel)
         assertNotNull(resolved.decidedBy, "a decided request must name who decided it")
@@ -272,6 +364,54 @@ class StrazaClientIntegrationTest {
         assertEquals("shell.exec", bare.toolWire)
     }
 
+    @Test
+    fun `card fields parse per lane and an absent lane claims nothing`() = runTest {
+        val client = client()
+        val gateway = mock.seedRequest(tool = "midpoint:assign_role")
+        val hook = mock.seedRequest(tool = "shell.exec")
+        val noLane = mock.seedRequest(tool = "file.write")
+        mock.dropFieldFromPending(noLane, "lane")
+        val resolvedHook = mock.seedResolved("file.edit", "scout", state = "approved", decidedBy = "kim", decidedSecondsAgo = 30)
+        val resolvedGateway = mock.seedResolved("okta:suspend_user", "scout", state = "denied", decidedBy = "kim", decidedSecondsAgo = 60)
+        val token = client.enroll("test-enroll-token", "d", devicePublicKey()).expectOk("enroll").deviceToken
+        val rows = client.pending(token).expectOk("pending")
+
+        val mcp = rows.single { it.id == gateway }
+        assertEquals("Assign role", mcp.actionTitle)
+        assertEquals("midpoint", mcp.app)
+        assertEquals("assign_role", mcp.toolName, "the tool name stays as the server sent it")
+        assertFalse(mcp.runsOnAgentMachine, "a gateway call names no machine")
+        assertEquals("assign role in midpoint", mcp.toolTitle, "the prompt title is unchanged")
+        assertEquals("mcp.call", mcp.kind)
+        assertEquals("gateway", mcp.lane)
+
+        val shell = rows.single { it.id == hook }
+        assertEquals("Run shell command", shell.actionTitle)
+        assertEquals("", shell.app)
+        assertEquals("", shell.toolName)
+        assertTrue(shell.runsOnAgentMachine, "a hook shell call runs where the agent runs")
+        assertEquals("shell.exec", shell.kind)
+        assertEquals("hook", shell.lane)
+
+        val older = rows.single { it.id == noLane }
+        assertEquals("Write files", older.actionTitle)
+        assertFalse(older.runsOnAgentMachine, "a server that sends no lane must not get the claim")
+        assertEquals("file.write", older.kind)
+        assertEquals("", older.lane, "an absent lane parses blank")
+
+        val history = client.history(token).expectOk("history").items
+        val edit = history.single { it.id == resolvedHook }
+        assertEquals("Edit files", edit.actionTitle)
+        assertEquals("", edit.app)
+        assertEquals("file.edit", edit.kind)
+        assertEquals("hook", edit.lane)
+        val suspend = history.single { it.id == resolvedGateway }
+        assertEquals("Suspend user", suspend.actionTitle)
+        assertEquals("okta", suspend.app)
+        assertEquals("mcp.call", suspend.kind)
+        assertEquals("gateway", suspend.lane)
+    }
+
     /**
      * A consumed ticket's `state` stays `approved`: the server does not rewrite
      * it, and the outcome is derived client-side from the grant fields.
@@ -402,7 +542,7 @@ class StrazaClientIntegrationTest {
     fun `the server refuses malformed or misplaced subscription keys`() = runTest {
         val keyedMock = MockStrazad(webPushVapidPublicKey = TEST_VAPID).start()
         try {
-            val keyedClient = StrazaClient(listOf(keyedMock.baseUrl()), SpkiPin.parse(keyedMock.spkiPin))
+            val keyedClient = StrazaClient(listOf(keyedMock.baseUrl()), SpkiPin.parse(keyedMock.spkiPin), TEST_APP)
             val token = keyedClient.enroll("test-enroll-token", "d", devicePublicKey())
                 .expectOk("enroll").deviceToken
             val endpoint = "https://ntfy.example/up123"
@@ -463,7 +603,7 @@ class StrazaClientIntegrationTest {
         val renewed = client.renewToken(enrolled.approverDeviceId, ::sign).expectOk("renew")
         assertTrue(renewed.deviceToken.isNotEmpty())
         assertTrue(renewed.deviceToken != enrolled.deviceToken, "a renewal mints a fresh token")
-        assertEquals(2_592_000L, renewed.expiresInSeconds)
+        assertEquals(604_800L, renewed.expiresInSeconds)
 
         client.pending(renewed.deviceToken).expectOk("pending with the renewed token")
     }
@@ -488,7 +628,7 @@ class StrazaClientIntegrationTest {
     @Test
     fun `a configured token lifetime is what enroll and refresh advertise`() = runTest {
         MockStrazad(initialTokenTtlSeconds = 120).start().use { short ->
-            val client = StrazaClient(listOf(short.baseUrl()), SpkiPin.parse(short.spkiPin))
+            val client = StrazaClient(listOf(short.baseUrl()), SpkiPin.parse(short.spkiPin), TEST_APP)
             val enrolled = client.enroll("test-enroll-token", "d", devicePublicKey()).expectOk("enroll")
             assertEquals(120L, enrolled.expiresInSeconds)
             val renewed = client.renewToken(enrolled.approverDeviceId, ::sign).expectOk("renew")
@@ -498,7 +638,11 @@ class StrazaClientIntegrationTest {
             short.setTokenTtl(2_592_000)
             val long = client.renewToken(enrolled.approverDeviceId, ::sign).expectOk("renew after ttl switch")
             assertEquals(2_592_000L, long.expiresInSeconds)
-            client.pending(renewed.deviceToken).expectOk("the 120 s token minted earlier still authenticates")
+            client.pending(long.deviceToken).expectOk("pending with the newest token")
+            // A newer token of the same device ends the older one.
+            val replaced = client.pending(renewed.deviceToken)
+            assertIs<ApiResult.Unauthorized>(replaced, "a replaced token must stop authenticating")
+            assertEquals(AuthRejection.TOKEN_EXPIRED, replaced.reason)
         }
     }
 
@@ -533,7 +677,7 @@ class StrazaClientIntegrationTest {
         assertIs<ApiResult.Unauthorized>(bearer, "the retired bearer must stop authenticating")
         assertEquals(AuthRejection.DEVICE_REVOKED, bearer.reason)
 
-        val refused = client.renewToken(enrolled.approverDeviceId, ::sign)
+        val refused = codeReadingClient().renewToken(enrolled.approverDeviceId, ::sign)
         assertIs<ApiResult.Unauthorized>(refused, "a retired device must not renew")
         assertEquals(AuthRejection.DEVICE_REVOKED, refused.reason)
     }
@@ -545,7 +689,7 @@ class StrazaClientIntegrationTest {
         val enrolled = client.enroll("test-enroll-token", "d", devicePublicKey()).expectOk("enroll")
         mock.revokeDevice(enrolled.approverDeviceId)
 
-        val refused = client.renewToken(enrolled.approverDeviceId, ::sign)
+        val refused = codeReadingClient().renewToken(enrolled.approverDeviceId, ::sign)
         assertIs<ApiResult.Unauthorized>(refused, "a revoked device must not renew")
         assertEquals(AuthRejection.DEVICE_REVOKED, refused.reason)
 
@@ -581,6 +725,7 @@ class StrazaClientIntegrationTest {
         val result = StrazaClient(
             listOf("https://127.0.0.1:1", mock.baseUrl()),
             SpkiPin.parse("sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")!!,
+            TEST_APP,
             timeoutMillis = 2000,
         ).enroll("test-enroll-token", "d", devicePublicKey())
         assertTrue(result is ApiResult.Untrusted, "expected Untrusted, got $result")
@@ -599,13 +744,14 @@ class StrazaClientIntegrationTest {
         val token = client.enroll("test-enroll-token", "d", devicePublicKey()).expectOk("enroll").deviceToken
 
         val first = client.pending(token).expectOk("pending").single { it.id == requestId }
-        client.decide(token, requestId, Verdict.DENY, first.challenge, now(), sign = ::sign).expectOk("decide")
+        val fresh = client.decide(token, requestId, Verdict.DENY, first.challenge, now(), sign = ::sign)
+            .expectOk("decide").renewed?.deviceToken ?: token
 
         // The second attempt uses a freshly issued challenge, as a double-tap
         // after a re-fetch would.
-        val second = client.pending(token).expectOk("pending").firstOrNull { it.id == requestId }
+        val second = client.pending(fresh).expectOk("pending").firstOrNull { it.id == requestId }
         val result = client.decide(
-            token, requestId, Verdict.APPROVE,
+            fresh, requestId, Verdict.APPROVE,
             second?.challenge ?: first.challenge, now(), sign = ::sign,
         )
         assertTrue(result is ApiResult.AlreadyResolved, "expected AlreadyResolved, got $result")
@@ -658,7 +804,7 @@ class StrazaClientIntegrationTest {
         val token = client.enroll("test-enroll-token", "d", devicePublicKey()).expectOk("enroll").deviceToken
         val request = client.pending(token).expectOk("pending").single { it.id == requestId }
 
-        val result = client.decide(
+        val result = codeReadingClient().decide(
             token, requestId, Verdict.APPROVE, request.challenge,
             now() - 3600, sign = ::sign,
         )
@@ -671,7 +817,7 @@ class StrazaClientIntegrationTest {
 
     @Test
     fun `unreachable server fails closed`() = runTest {
-        val result = StrazaClient(listOf("https://127.0.0.1:1"), SpkiPin.parse(mock.spkiPin), timeoutMillis = 1000)
+        val result = StrazaClient(listOf("https://127.0.0.1:1"), SpkiPin.parse(mock.spkiPin), TEST_APP, timeoutMillis = 1000)
             .enroll("test-enroll-token", "d", devicePublicKey())
         assertTrue(result is ApiResult.Unreachable, "expected Unreachable, got $result")
     }
@@ -681,6 +827,7 @@ class StrazaClientIntegrationTest {
         val client = StrazaClient(
             listOf("https://127.0.0.1:1", mock.baseUrl()),
             SpkiPin.parse(mock.spkiPin),
+            TEST_APP,
             timeoutMillis = 2000,
         )
         val enrolled = client.enroll("test-enroll-token", "d", devicePublicKey())
@@ -707,6 +854,7 @@ class StrazaClientIntegrationTest {
             val client = StrazaClient(
                 listOf(urlA, serverB.baseUrl()),
                 SpkiPin.parse(serverB.spkiPin),
+                TEST_APP,
                 timeoutMillis = 2000,
             )
             val token = client.enroll("test-enroll-token", "d", devicePublicKey())
@@ -720,7 +868,7 @@ class StrazaClientIntegrationTest {
 
                 // A alone refuses this token, so the Ok above came from trying
                 // B first.
-                val direct = StrazaClient(listOf(urlA), SpkiPin.parse(serverB.spkiPin)).pending(token)
+                val direct = StrazaClient(listOf(urlA), SpkiPin.parse(serverB.spkiPin), TEST_APP).pending(token)
                 assertIs<ApiResult.Unauthorized>(direct, "the reborn A must refuse a token it never issued")
             }
         } finally {
@@ -739,13 +887,13 @@ class StrazaClientIntegrationTest {
         val token = enrolled.deviceToken
         val request = client.pending(token).expectOk("pending").single { it.id == requestId }
 
-        client.decide(
+        val fresh = client.decide(
             token, requestId, Verdict.DENY, request.challenge, now(),
             reason = "Migrate the exporter first.\nNothing drops during month-end.",
             sign = ::sign,
-        ).expectOk("decide with reason")
+        ).expectOk("decide with reason").renewed?.deviceToken ?: token
 
-        val row = client.history(token).expectOk("history").items.single { it.id == requestId }
+        val row = client.history(fresh).expectOk("history").items.single { it.id == requestId }
         assertEquals("Migrate the exporter first.\nNothing drops during month-end.", row.decidedReason)
         assertEquals("phone", row.decidedViaSurface)
         assertEquals(enrolled.approverDeviceId, row.decidedViaDeviceId)
@@ -820,4 +968,41 @@ class StrazaClientIntegrationTest {
 
     private fun <T> ApiResult<T>.expectOk(what: String): T =
         (this as? ApiResult.Ok)?.value ?: error("$what failed: $this")
+}
+
+/**
+ * BufferedBodyTransport sends the body buffered, over the same pinned TLS.
+ * The app streams every body, and the JDK that runs these tests drops the
+ * body of a 401 answer to a streamed request (it throws HttpRetryException
+ * inside getResponseCode). Android's HttpURLConnection keeps that body.
+ */
+private class BufferedBodyTransport(pin: SpkiPin) : PinnedTransport {
+    private val socketFactory = SpkiPinning.socketFactory(pin)
+
+    override suspend fun exchange(
+        server: String,
+        path: String,
+        method: String,
+        body: String?,
+        bearer: String?,
+        headers: Map<String, String>,
+    ): HttpOutcome {
+        val connection = URL(server + path).openConnection() as HttpsURLConnection
+        try {
+            connection.sslSocketFactory = socketFactory
+            connection.requestMethod = method
+            bearer?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
+            headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+            val status = connection.responseCode
+            val stream = if (status < 400) connection.inputStream else connection.errorStream
+            return HttpOutcome.Answer(status, stream?.bufferedReader()?.use { it.readText() }.orEmpty())
+        } finally {
+            connection.disconnect()
+        }
+    }
 }

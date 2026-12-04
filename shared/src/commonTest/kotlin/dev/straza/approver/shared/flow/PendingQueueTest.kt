@@ -63,6 +63,13 @@ class PendingQueueTest {
     }
 
     @Test
+    fun `the count covers holds and tickets alike`() {
+        assertEquals(0, PendingQueue.of(emptyList()).count)
+        assertEquals(1, PendingQueue.of(listOf(row("t1", isTicket = true))).count)
+        assertEquals(3, PendingQueue.of(listOf(row("h1"), row("t1", isTicket = true), row("h2"))).count)
+    }
+
+    @Test
     fun `a queue of only holds leaves the ticket lane empty`() {
         val queue = PendingQueue.of(listOf(row("h1"), row("h2")))
 

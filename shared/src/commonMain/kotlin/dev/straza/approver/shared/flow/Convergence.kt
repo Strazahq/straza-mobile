@@ -6,11 +6,10 @@ import dev.straza.approver.shared.security.KeyState
 /**
  * What the app does with the state it found on disk at startup.
  *
- * Android destroys the device key when biometrics change
- * (`setInvalidatedByBiometricEnrollment`), while the enrollment record and the
- * server row survive. Left alone, the app would show Approve buttons that
- * cannot sign. Such a state is wiped and explained; the key is unrecoverable,
- * so re-enrollment is required.
+ * On Android 11 and later the key accepts a fingerprint or the screen lock, and a new
+ * fingerprint does not invalidate it. A key can still become unusable, as on older
+ * Android when biometrics change or when the screen lock is removed. The enrollment
+ * record and the server row then survive while the key cannot sign.
  */
 sealed interface StartupDecision {
 
@@ -48,9 +47,9 @@ object Convergence {
         )
 
         keyState is KeyState.Unusable -> StartupDecision.Converge(
-            "This device's key was invalidated. This normally happens when a " +
-                "fingerprint or face is added or removed, which deliberately " +
-                "destroys the key. Enroll this device again.",
+            "This device's key was invalidated. This happens when the screen lock " +
+                "is removed, and on some phones when a fingerprint or face is added " +
+                "or removed. Enroll this device again.",
         )
 
         else -> StartupDecision.Proceed(enrollment)

@@ -66,8 +66,14 @@ sealed interface ApiResult<out T> {
     /** 409: already resolved elsewhere. Show the final state, not an Approve button. */
     data class AlreadyResolved(val state: String) : ApiResult<Nothing>
 
-    /** 401 or 403: the credential was rejected. [AuthRejection] says what [reason] means for the key. */
-    data class Unauthorized(val reason: AuthRejection = AuthRejection.UNKNOWN) : ApiResult<Nothing>
+    /**
+     * 401 or 403: the credential was rejected. [AuthRejection] says what [reason] means for the key.
+     * [message] is the `error` text of a 403 envelope, unchecked, or null.
+     */
+    data class Unauthorized(
+        val reason: AuthRejection = AuthRejection.UNKNOWN,
+        val message: String? = null,
+    ) : ApiResult<Nothing>
 
     /** Could not reach the server: no route, refused connection, timeout. No decision is possible. */
     data class Unreachable(val reason: String) : ApiResult<Nothing>
@@ -91,15 +97,32 @@ sealed interface ApiResult<out T> {
         /** `Retry-After` in seconds when the server sent one (429/503); see [parseRetryAfterSeconds]. */
         val retryAfterSeconds: Int? = null,
     ) : ApiResult<Nothing>
+
+    /**
+     * 426 with the code `app_outdated`: the deployment refuses this build as
+     * too old. The key and the pairing are kept. [minBuild] is the lowest
+     * build it accepts, or null when the answer carried no positive integer.
+     * Only pending, history and decide answer it.
+     */
+    data class AppOutdated(val minBuild: Int?) : ApiResult<Nothing>
 }
 
 data class RenewedToken(
     val deviceToken: String,
-    /** Seconds until the new token expires (about 30 days). */
+    /** Seconds until the new token expires, or 0 when the server did not say. */
     val expiresInSeconds: Long,
+    /** The deployment's project as the answer named it, or null when it did not. */
+    val project: ProjectRef? = null,
 ) {
     override fun toString(): String = "RenewedToken(token=<redacted>, expiresIn=$expiresInSeconds)"
 }
+
+/**
+ * DecideAnswer is the 200 answer to a decision: the final [state], and the
+ * [renewed] token the server minted in place of the bearer, or null when it
+ * sent none. Its text form shows no token, because [RenewedToken] redacts it.
+ */
+data class DecideAnswer(val state: String, val renewed: RenewedToken? = null)
 
 /**
  * The deployment's public Firebase app config. None of the four values is a
@@ -143,18 +166,19 @@ data class EnrollResponse(
  * The server's redacted, capped render of a call's arguments, absent when the
  * server is older or has the preview turned off. [preview] is shown verbatim
  * with no client-side filtering, because the server escapes control, ANSI,
- * bidi and zero-width characters before sending. It is not part of any signed
- * message.
+ * bidi and zero-width characters before sending. A value decoded from it is
+ * drawn only when [dev.straza.approver.shared.flow.DrawableText] passes the
+ * text between its line breaks and tabs. It is not part of any signed message.
  */
 data class ArgsPreview(
     val preview: String,
-    /** The preview is a head-and-tail cut, with an inline `…[N bytes elided]…` marker. */
+    /** The preview is not the whole input: long text values cut around a ` ...[N bytes elided]... ` mark, or the text cut in the middle. */
     val truncated: Boolean = false,
     /** Redacted length before truncation, or null if unknown. */
     val bytes: Long? = null,
     /** First 12 hex digits of the binding fingerprint, without the `sha256:` prefix. */
     val hashPrefix: String = "",
-    /** `call` or `tool_identity`: what the approval's hash binds. An unrecognised value gets generic wording. */
+    /** `call`, `tool_identity` or `paths`: what the approval's hash binds. An unrecognised value gets the weaker wording. */
     val bindingScope: String = "",
 )
 
@@ -191,6 +215,18 @@ data class PendingRequest(
     /** The agent session that raised the request, and its harness. Blank on older servers. */
     val sessionId: String = "",
     val harness: String = "",
+    /** The short title on a list card ([SummaryText.action]). */
+    val actionTitle: String = "",
+    /** The raw `summary.app`, blank for a bare kind. */
+    val app: String = "",
+    /** The raw `summary.tool_name`, blank when absent. */
+    val toolName: String = "",
+    /** True when the server's `lane` puts the call on the agent's own machine ([SummaryText.runsOnAgentMachine]). */
+    val runsOnAgentMachine: Boolean = false,
+    /** The raw `summary.tool`, such as `mcp.call` or `shell.exec`. Blank when absent. */
+    val kind: String = "",
+    /** The row's `lane`, `hook` or `gateway`. Blank on a server that predates it. */
+    val lane: String = "",
 )
 
 /** A push transport (`ApproverPushRequest.kind`). The app reports only one it can receive on. */
@@ -274,6 +310,10 @@ data class ResolvedRequest(
     val toolWire: String = "",
     val sessionId: String = "",
     val harness: String = "",
+    val actionTitle: String = "",
+    val app: String = "",
+    val kind: String = "",
+    val lane: String = "",
 )
 
 /**
@@ -376,6 +416,8 @@ interface ApprovalApi {
      *   ([dev.straza.approver.shared.protocol.ReasonValidation.forWire]), or
      *   null. The signed message's fifth line and the body's `reason` field
      *   both come from this value, so one cannot be sent without the other.
+     * @return on success the state and, when the server minted one, the token
+     *   that replaces [deviceToken]. The server has then ended [deviceToken].
      */
     suspend fun decide(
         deviceToken: String,
@@ -385,5 +427,5 @@ interface ApprovalApi {
         unixTs: Long,
         reason: String? = null,
         sign: suspend (ByteArray) -> ByteArray,
-    ): ApiResult<String>
+    ): ApiResult<DecideAnswer>
 }

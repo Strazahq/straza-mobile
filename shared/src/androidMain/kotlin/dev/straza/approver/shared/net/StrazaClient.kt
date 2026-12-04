@@ -15,18 +15,21 @@ import kotlinx.coroutines.withContext
  * The Android client: the shared [StrazaApi] protocol engine over an
  * `HttpsURLConnection` transport whose TLS trust decision is [SpkiPinning].
  * This file holds only the transport and its failure classification; paths,
- * bodies, parsing and status mapping live in the common [StrazaApi].
+ * bodies, parsing and status mapping live in the common [StrazaApi]. [app] is
+ * the app's own version name and code, which shared code cannot read.
  */
 class StrazaClient(
     servers: List<String>,
     pin: SpkiPin?,
+    app: AppBuild,
     timeoutMillis: Int = 15_000,
 ) : ApprovalApi by StrazaApi(
     transport = HttpUrlConnectionTransport(pin, timeoutMillis),
     servers = servers,
     platform = "android",
+    app = app,
 ) {
-    constructor(payload: EnrollmentPayload) : this(payload.servers, payload.pin)
+    constructor(payload: EnrollmentPayload, app: AppBuild) : this(payload.servers, payload.pin, app)
 }
 
 private class HttpUrlConnectionTransport(
@@ -42,8 +45,10 @@ private class HttpUrlConnectionTransport(
         method: String,
         body: String?,
         bearer: String?,
+        headers: Map<String, String>,
     ): HttpOutcome = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null
+        val bytes = body?.toByteArray(Charsets.UTF_8)
         try {
             connection = (URL(server + path).openConnection() as HttpsURLConnection).apply {
                 sslSocketFactory = socketFactory
@@ -53,13 +58,18 @@ private class HttpUrlConnectionTransport(
                 instanceFollowRedirects = false
                 setRequestProperty("Accept", "application/json")
                 bearer?.let { setRequestProperty("Authorization", "Bearer $it") }
-                if (body != null) {
+                headers.forEach { (name, value) -> setRequestProperty(name, value) }
+                if (bytes != null) {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
+                    // A buffered body is sent again when the answer is lost on a
+                    // reused connection. Every body here is single-use, so it is
+                    // streamed and a lost answer reads as unreachable.
+                    setFixedLengthStreamingMode(bytes.size)
                 }
             }
 
-            body?.let { connection.outputStream.use { out -> out.write(it.toByteArray()) } }
+            bytes?.let { connection.outputStream.use { out -> out.write(it) } }
 
             val status = connection.responseCode
             val payload = (if (status < 400) connection.inputStream else connection.errorStream)

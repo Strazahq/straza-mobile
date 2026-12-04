@@ -1,36 +1,29 @@
-Straza is the human-in-the-loop approval layer for AI agents, and this is its
-mobile app. When an autonomous agent tries to run a sensitive tool call (a shell
-command, a deployment, a payment), your self-hosted Straza server holds the
-action and asks a human first. This app is where that human decides: one tap
-to approve or deny, gated by your fingerprint or device unlock.
+With Straza™, your AI agents ask before they act. This app is where you answer.
 
-Think "Duo Push, but for AI agents."
+When an agent wants to do something that needs a person, such as running a shell command, changing a database or sending a payment, your Straza server holds the action and asks you. You open the request on your phone, read what the agent wants to do, and tap Approve or Deny. Your fingerprint or screen lock confirms it.
+
+If nobody answers in time, the server denies the request. Silence is never a yes.
 
 How it works
 
-* Enroll once by scanning a QR code shown in your Straza console. Your phone
-  generates a signing key inside its secure hardware (StrongBox / Titan M where
-  available). The private key never leaves the chip and never rides a backup.
-* When an agent needs approval, your phone is notified. The notification carries
-  only an opaque reference: never the command, the tool, or who asked. The app
-  fetches the real decision context over an authenticated, certificate-pinned
-  channel and shows it to you.
-* You approve or deny. The decision is signed by your hardware key and is
-  one-time, short-lived, and idempotent. No signature, no decision.
-* If you do nothing, the request times out and the server denies it. Fail-closed
-  by design: the app never has to "fail open".
+- Pair the phone once by scanning the QR code in your Straza console. The code can also carry a pin, and then the app trusts only the key it names.
+- The phone creates a signing key in its secure hardware. The key cannot be copied off the phone and is not part of any backup.
+- When a request is waiting, you get a notification. It says only that something is waiting. The details come from your server when you open the app.
+- You see the tool, its arguments, who asked and how much time is left. The app warns you when the server sent no arguments or cut them short.
+- Every decision you make on the phone is signed with its key, and the server refuses a decision from the phone without that signature.
+- The Activity tab shows what was decided, by whom, and whether the action ran.
+- One phone can be paired with several Straza servers.
 
-Privacy and security
+Privacy
 
-* No trackers, no analytics, no ads. The app talks only to the Straza server you
-  enrolled against, and nowhere else.
-* Nothing about a request ever reaches your lock screen.
-* The approval screen is marked secure: no screenshots, and it is hidden from
-  the recent-apps thumbnail.
-* Free. Push notifications arrive through Firebase Cloud Messaging (via the
-  Straza push relay or your own Firebase project), and the app falls back to
-  polling when push is unavailable.
+- No ads, no analytics, no trackers.
+- Apart from the push service on your device, the app connects only to the Straza servers you paired it with.
+- Screenshots are blocked, and the content is hidden in the list of recent apps.
+- Notifications come through Google's Firebase Cloud Messaging, sent by your organization's own Firebase project or by the Straza push relay. Your server administrator chooses which. The push message holds a request id and nothing about the request. Without push, the app checks for new requests while it is open.
 
-This app is a companion to a self-hosted Straza server that you or your
-organization run. It is not useful on its own: you need a Straza deployment to
-enroll against.
+What you need
+
+- A Straza server that you or your organization runs. The app does nothing without one.
+- Android 9 or later.
+
+The app is free and open source under the Apache-2.0 license. Straza is made by SynapTech s.r.o. More at straza.ai.

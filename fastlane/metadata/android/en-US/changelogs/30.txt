@@ -1,0 +1,6 @@
+- New look: two lists with a bar at the bottom, and a clearer decision screen.
+- The decision screen says what an approval covers and warns when arguments are missing or cut.
+- A stricter check of the server's certificate.
+- With a server that supports it, each decision renews the pairing, so you rarely need to renew it.
+- The app says so when a deployment needs a newer version.
+- When the network drops an answer, nothing is sent twice and the app tells you whether your decision counted.

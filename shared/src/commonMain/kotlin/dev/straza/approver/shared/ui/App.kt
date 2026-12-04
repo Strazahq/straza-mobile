@@ -1,6 +1,7 @@
 package dev.straza.approver.shared.ui
 
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -13,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -20,16 +22,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -40,8 +43,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -53,6 +59,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -62,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.remember
@@ -70,6 +78,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -80,19 +89,31 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
@@ -102,12 +123,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import dev.straza.approver.shared.flow.ActivityLine
+import dev.straza.approver.shared.flow.ActivityMark
 import dev.straza.approver.shared.flow.ActivityOutcome
+import dev.straza.approver.shared.flow.ArgsLine
+import dev.straza.approver.shared.flow.ArgRow
+import dev.straza.approver.shared.flow.ArgsTable
+import dev.straza.approver.shared.flow.DecisionWords
 import dev.straza.approver.shared.flow.RenewalNotice
 import dev.straza.approver.shared.flow.RenewalNotices
-import dev.straza.approver.shared.flow.ArgsPreviewText
 import dev.straza.approver.shared.flow.DecidedAttribution
 import dev.straza.approver.shared.flow.ActivityScreen
 import dev.straza.approver.shared.flow.ApprovalScreen
@@ -120,14 +147,14 @@ import dev.straza.approver.shared.net.ArgsPreview
 import dev.straza.approver.shared.net.PendingRequest
 import dev.straza.approver.shared.net.ResolvedRequest
 import dev.straza.approver.shared.net.ResolvedState
+import dev.straza.approver.shared.net.SummaryText
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import dev.straza.approver.shared.protocol.ReasonValidation
 import dev.straza.approver.shared.protocol.Verdict
-import dev.straza.approver.shared.net.PushKind
 import dev.straza.approver.shared.push.FcmStatus
+import dev.straza.approver.shared.push.PushCard
 import dev.straza.approver.shared.push.PushConsent
-import dev.straza.approver.shared.push.PushRouteStatus
 import dev.straza.approver.shared.push.PushSettingsUi
 import dev.straza.approver.shared.push.PushTransport
 import dev.straza.approver.shared.push.PushTransportPref
@@ -140,6 +167,25 @@ private const val SHIELD_PATH =
     "M7.4 5 H24.6 A1.4 1.4 0 0 1 26 6.4 V15.2 C26 22.1 21.7 26.9 16 29.1 C10.3 26.9 6 22.1 6 15.2 V6.4 A1.4 1.4 0 0 1 7.4 5 Z"
 private const val ROSE_PATH =
     "M16 7 L17.11 12.52 L19.68 11.52 L18.68 14.09 L24.2 15.2 L18.68 16.31 L19.68 18.88 L17.11 17.88 L16 23.4 L14.89 17.88 L12.32 18.88 L13.32 16.31 L7.8 15.2 L13.32 14.09 L12.32 11.52 L14.89 12.52 Z"
+
+// Stroked glyphs for PathIcon. Each circle is written as two arcs.
+private const val REFRESH_PATH = "M14.5 9a5.5 5.5 0 1 1-1.7-4M13.2 2.3v3h-3"
+private const val EXPORT_PATH = "M9 11V3.5M6.2 6L9 3.2L11.8 6M4 10.5v4h10v-4"
+private const val CHEVRON_DOWN_PATH = "M2 3.5L5 6.5L8 3.5"
+private const val TAB_DECIDE_PATH = "M4 6h12M4 10h12M4 14h8"
+private const val TAB_ACTIVITY_PATH = "M3.2 10a6.8 6.8 0 1 0 13.6 0a6.8 6.8 0 1 0-13.6 0M10 6.3V10l2.5 1.7"
+private const val TAB_SETTINGS_PATH = "M4 6.5h7M15 6.5h1M4 13.5h1M9 13.5h7" +
+    "M11.1 6.5a1.9 1.9 0 1 0 3.8 0a1.9 1.9 0 1 0-3.8 0M5.1 13.5a1.9 1.9 0 1 0 3.8 0a1.9 1.9 0 1 0-3.8 0"
+private const val MARK_OK_PATH = "M2.5 6.3L5 8.6l4.5-5"
+private const val MARK_NO_PATH = "M3 3l6 6M9 3L3 9"
+private const val MARK_IDLE_PATH = "M3 6h6"
+private const val BACK_PATH = "M10 3L5 8L10 13"
+private const val CHEVRON_RIGHT_PATH = "M3.5 2L6.5 5L3.5 8"
+private const val LOCK_PATH = "M3.5 5.2h5a1.3 1.3 0 0 1 1.3 1.3v2.7a1.3 1.3 0 0 1-1.3 1.3h-5a1.3 1.3 0 0 1-1.3-1.3V6.5" +
+    "a1.3 1.3 0 0 1 1.3-1.3ZM4 5.2V3.9a2 2 0 0 1 4 0v1.3"
+private const val WARN_PATH = "M7.5 2L13.5 12.5H1.5L7.5 2ZM7.5 6.2V9.2M7.5 10.8V11.1"
+private const val FINGERPRINT_PATH = "M3.6 5.4a4.6 4.6 0 0 1 7.8 0M2.9 8.6c0-2.8 2-4.8 4.6-4.8s4.6 2 4.6 4.8" +
+    "c0 1.2-0.2 2.3-0.5 3.3M5.3 12.3c0.5-1.1 0.7-2.3 0.7-3.7a1.5 1.5 0 0 1 3 0c0 1.8-0.3 3.2-0.8 4.4"
 
 private val Mono = FontFamily.Monospace
 
@@ -181,7 +227,7 @@ fun App(
                         state.selected != null -> DecisionScreen(state.selected, state, actions)
                         state.pushSettings != null ->
                             NotificationSettingsScreen(state.pushSettings, state, actions, versionLabel)
-                        else -> ApprovalsScreen(state, actions)
+                        else -> ApprovalsScreen(state, actions, versionLabel)
                     }
                 }
                 // Cold-start brand intro, layered above the content until it fades.
@@ -345,7 +391,7 @@ private fun ClockIcon(tint: Color, size: Dp = 12.dp) {
     }
 }
 
-/** A right chevron, marking a pending card as one that opens a screen. */
+/** A right chevron, marking a Settings row as one that opens a screen. */
 @Composable
 private fun Chevron(tint: Color, size: Dp = 14.dp) {
     Canvas(Modifier.size(size)) {
@@ -356,375 +402,156 @@ private fun Chevron(tint: Color, size: Dp = 14.dp) {
     }
 }
 
-/** A fingerprint hint: concentric arcs. */
-@Composable
-private fun FingerprintIcon(tint: Color, size: Dp = 15.dp) {
-    Canvas(Modifier.size(size)) {
-        val w = this.size.width
-        val sw = w * 0.08f
-        for (i in 0..2) {
-            val r = w * (0.16f + i * 0.13f)
-            drawArc(
-                tint, startAngle = 200f, sweepAngle = 140f, useCenter = false,
-                topLeft = Offset(center.x - r, center.y - r), size = Size(r * 2, r * 2),
-                style = Stroke(width = sw, cap = StrokeCap.Round),
-            )
-        }
-    }
-}
-
 // Shared components
 
-/** The app header: shield mark, wordmark and a refresh control. */
+/**
+ * The list header: the mark, the deployment switcher and the tab's actions.
+ * Export shows on Activity once the feed has rows, and as a spinner that
+ * takes no tap while an export runs. Refresh shows on both lists.
+ */
 @Composable
-private fun Header(
-    onRefresh: (() -> Unit)?,
-    refreshEnabled: Boolean = true,
-    deploymentName: String? = null,
-    deployments: List<DeploymentSummary> = emptyList(),
-    activeProjectId: String? = null,
-    onSwitch: (String) -> Unit = {},
-    onAdd: () -> Unit = {},
-    onExport: (() -> Unit)? = null,
-    onNotifications: (() -> Unit)? = null,
-    onRemove: (() -> Unit)? = null,
-) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 12.dp),
+private fun Header(state: UiState.Approvals, actions: AppActions) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val canExport = state.tab == ApprovalTab.Activity &&
+        (state.exporting || (state.activity as? ActivityScreen.Resolved)?.items?.isNotEmpty() == true)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Brand row: small and muted, so the deployment name below leads.
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ShieldMark(width = 24.dp)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                WORDMARK,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 2.4.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.weight(1f))
-            if (onRefresh != null) {
-                // offset(7dp) keeps the 34dp visual box right-aligned with the
-                // 18dp content edge while its 48dp touch target runs to the
-                // screen edge.
-                IconAffordance(
-                    label = "Refresh",
-                    enabled = refreshEnabled,
-                    onClick = onRefresh,
-                    modifier = Modifier.offset(x = if (onExport == null && onNotifications == null && onRemove == null) 7.dp else 0.dp),
-                ) {
-                    RefreshIcon(MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            // Overflow menu for the utility actions.
-            if (onExport != null || onNotifications != null || onRemove != null) {
-                var moreOpen by remember { mutableStateOf(false) }
-                Box(Modifier.offset(x = 7.dp)) {
-                    IconAffordance(label = "More options", onClick = { moreOpen = true }) {
-                        OverflowIcon(MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                        if (onNotifications != null) {
-                            DropdownMenuItem(
-                                text = { Text("Push service") },
-                                onClick = { moreOpen = false; onNotifications() },
-                            )
-                        }
-                        if (onExport != null) {
-                            DropdownMenuItem(
-                                text = { Text("Export activity (CSV)") },
-                                leadingIcon = { ExportIcon(MaterialTheme.colorScheme.onSurfaceVariant, size = 18.dp) },
-                                onClick = { moreOpen = false; onExport() },
-                            )
-                        }
-                        // The destructive entry sits last, in the danger colour,
-                        // and only opens a confirmation.
-                        if (onRemove != null) {
-                            DropdownMenuItem(
-                                text = { Text("Remove this deployment", color = StrazaTheme.status.deniedFg) },
-                                onClick = { moreOpen = false; onRemove() },
-                            )
-                        }
-                    }
-                }
+        ShieldMark(width = 22.dp)
+        Spacer(Modifier.width(4.dp))
+        Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+            val name = state.deploymentName
+            if (name != null) {
+                DeploymentSwitcher(name, state.deployments, state.activeProjectId, actions::switchDeployment, actions::addDeployment)
+            } else {
+                Text(
+                    WORDMARK,
+                    fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.4.sp, color = muted,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
             }
         }
-
-        // A null name (not enrolled yet) falls back to the tagline, so "Add"
-        // cannot appear before there is a deployment to add to.
-        if (deploymentName != null) {
-            Spacer(Modifier.height(11.dp))
-            DeploymentBar(deploymentName, deployments, activeProjectId, onSwitch, onAdd)
-        } else {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                TAGLINE,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 1.4.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        if (canExport && state.exporting) {
+            Box(
+                Modifier.size(48.dp).semantics(mergeDescendants = true) { contentDescription = "Exporting activity" },
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = muted, strokeWidth = 1.6.dp, modifier = Modifier.size(18.dp))
+            }
+        } else if (canExport) {
+            IconAffordance(label = "Export activity", onClick = actions::exportActivity) {
+                PathIcon(EXPORT_PATH, grid = 18f, stroke = 1.6f, tint = muted, size = 18.dp)
+            }
+        }
+        if (state.tab != ApprovalTab.Settings) {
+            IconAffordance(label = "Refresh", enabled = !state.busy, onClick = actions::refresh) {
+                PathIcon(REFRESH_PATH, grid = 18f, stroke = 1.6f, tint = muted, size = 18.dp)
+            }
         }
     }
 }
 
-/**
- * The deployment strip: a beacon, the active deployment as a switcher chip, and
- * an "Add" pill. The chip opens the menu even with a single deployment.
- */
+/** The active deployment's name as a button that opens the switcher, with "Add deployment" last. */
 @Composable
-private fun DeploymentBar(
-    deploymentName: String,
+private fun DeploymentSwitcher(
+    name: String,
     deployments: List<DeploymentSummary>,
     activeProjectId: String?,
     onSwitch: (String) -> Unit,
     onAdd: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .size(9.dp)
-                .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(percent = 50)),
-        )
-        Spacer(Modifier.width(10.dp))
-        Box {
-            // A real control: Button role, a click label naming the action and a
-            // 48dp touch minimum. The visible chip inside stays compact.
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button, onClickLabel = "Show deployments") { menuOpen = true },
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        deploymentName,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.2.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 168.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    // Decorative: the chip's click label announces the action,
-                    // and the glyph alone would be read as a shape name.
-                    Text(
-                        "▾",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clearAndSetSemantics {},
-                    )
-                }
-            }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                deployments.forEach { d ->
-                    val isActive = d.projectId == activeProjectId
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                if (isActive) "${d.name}  ✓" else d.name,
-                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                            )
-                        },
-                        onClick = { menuOpen = false; onSwitch(d.projectId) },
-                    )
-                }
-                HorizontalDivider()
-                DropdownMenuItem(
-                    text = { Text("Add deployment", color = MaterialTheme.colorScheme.primary) },
-                    onClick = { menuOpen = false; onAdd() },
-                )
-            }
-        }
-        Spacer(Modifier.weight(1f))
-        AddDeploymentPill(onClick = onAdd)
-    }
-}
-
-/**
- * The "enroll another deployment" pill. The tappable node around the visual is
- * 48dp tall and carries a full label, because "+ Add" alone tells TalkBack
- * nothing about what is added.
- */
-@Composable
-private fun AddDeploymentPill(onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(percent = 50))
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = "Add deployment" },
-        contentAlignment = Alignment.Center,
-    ) {
+    Box {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(percent = 50))
-                .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(percent = 50))
-                .padding(horizontal = 11.dp, vertical = 5.dp),
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(role = Role.Button, onClickLabel = "Show deployments") { menuOpen = true }
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text("+", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-            Text("Add", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+            Text(
+                name,
+                fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            PathIcon(CHEVRON_DOWN_PATH, grid = 10f, stroke = 1.6f, tint = MaterialTheme.colorScheme.onSurfaceVariant, size = 10.dp)
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            deployments.forEach { d ->
+                val isActive = d.projectId == activeProjectId
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            if (isActive) "${d.name}  ✓" else d.name,
+                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    },
+                    onClick = { menuOpen = false; onSwitch(d.projectId) },
+                )
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text("Add deployment", color = MaterialTheme.colorScheme.primary) },
+                onClick = { menuOpen = false; onAdd() },
+            )
         }
     }
 }
 
 /**
- * A header icon control. The 34dp bordered box is the visual; the tappable node
- * around it is 48dp and carries [label], because a Canvas glyph announces
- * nothing and 34dp is below the platform touch minimum.
+ * A borderless header icon with a 48dp touch target. It carries [label],
+ * because a Canvas glyph announces nothing.
  */
 @Composable
 private fun IconAffordance(
     label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
     enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     Box(
-        modifier = modifier
+        modifier = Modifier
             .size(48.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label },
+            .semantics { contentDescription = label }
+            .alpha(if (enabled) 1f else 0.38f),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            content()
+        content()
+    }
+}
+
+/** PathIcon strokes SVG path data drawn on a [grid]-unit square, so the glyphs match the design. */
+@Composable
+private fun PathIcon(data: String, grid: Float, stroke: Float, tint: Color, size: Dp) {
+    val path = remember(data) { PathParser().parsePathString(data).toPath() }
+    Canvas(Modifier.size(size)) {
+        val u = this.size.width / grid
+        scale(u, u, pivot = Offset.Zero) {
+            drawPath(path, tint, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }
 
-@Composable
-private fun RefreshIcon(tint: Color, size: Dp = 17.dp) {
-    Canvas(Modifier.size(size)) {
-        val w = this.size.width
-        val sw = w * 0.11f
-        val r = w * 0.32f
-        drawArc(
-            tint, startAngle = 60f, sweepAngle = 260f, useCenter = false,
-            topLeft = Offset(center.x - r, center.y - r), size = Size(r * 2, r * 2),
-            style = Stroke(width = sw, cap = StrokeCap.Round),
-        )
-        // arrowhead
-        val a = Offset(center.x + r * 0.5f, center.y - r * 0.86f)
-        drawLine(tint, a, a + Offset(w * 0.14f, w * 0.02f), strokeWidth = sw, cap = StrokeCap.Round)
-        drawLine(tint, a, a + Offset(-w * 0.02f, w * 0.14f), strokeWidth = sw, cap = StrokeCap.Round)
-    }
-}
-
-/** An upload/share glyph: an arrow rising out of an open tray. */
-@Composable
-private fun ExportIcon(tint: Color, size: Dp = 17.dp) {
-    Canvas(Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val cx = w / 2f
-        val sw = w * 0.11f
-        // up arrow
-        drawLine(tint, Offset(cx, h * 0.60f), Offset(cx, h * 0.20f), strokeWidth = sw, cap = StrokeCap.Round)
-        drawLine(tint, Offset(cx, h * 0.20f), Offset(cx - w * 0.13f, h * 0.36f), strokeWidth = sw, cap = StrokeCap.Round)
-        drawLine(tint, Offset(cx, h * 0.20f), Offset(cx + w * 0.13f, h * 0.36f), strokeWidth = sw, cap = StrokeCap.Round)
-        // open tray
-        val left = w * 0.24f
-        val right = w * 0.76f
-        val top = h * 0.56f
-        val bottom = h * 0.82f
-        drawLine(tint, Offset(left, top), Offset(left, bottom), strokeWidth = sw, cap = StrokeCap.Round)
-        drawLine(tint, Offset(right, top), Offset(right, bottom), strokeWidth = sw, cap = StrokeCap.Round)
-        drawLine(tint, Offset(left, bottom), Offset(right, bottom), strokeWidth = sw, cap = StrokeCap.Round)
-    }
-}
-
-/** The overflow glyph: three vertical dots. */
-@Composable
-private fun OverflowIcon(tint: Color, size: Dp = 17.dp) {
-    Canvas(Modifier.size(size)) {
-        val cx = this.size.width / 2f
-        val cy = this.size.height / 2f
-        val r = this.size.width * 0.085f
-        val gap = this.size.height * 0.26f
-        drawCircle(tint, radius = r, center = Offset(cx, cy - gap))
-        drawCircle(tint, radius = r, center = Offset(cx, cy))
-        drawCircle(tint, radius = r, center = Offset(cx, cy + gap))
-    }
-}
-
 /**
- * The blocking count on the To-decide tab, in amber: an AI agent is waiting.
- * Day-scale tickets are not counted here.
+ * The decision window as a chip. It stays neutral and turns red only in the
+ * last 30 seconds or once closed, for a hold and a ticket alike. [left] adds
+ * " left" to a running count, as on the decision screen.
  */
 @Composable
-private fun CountPill(n: Int) {
-    Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(7.dp)) {
-        Text(
-            "$n", fontSize = 11.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onPrimary,
-            // The two count pills differ only visually, which a screen reader
-            // cannot see: without a description TalkBack reads two bare numbers.
-            modifier = Modifier
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-                .semantics { contentDescription = "$n blocking" },
-        )
-    }
-}
-
-/** The open-ticket count. Not amber: tickets are work, not an interruption. */
-@Composable
-private fun QuietCountPill(n: Int) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(7.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Text(
-            "$n", fontSize = 11.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            // See CountPill.
-            modifier = Modifier
-                .padding(horizontal = 6.dp, vertical = 2.dp)
-                .semantics { contentDescription = if (n == 1) "1 ticket" else "$n tickets" },
-        )
-    }
-}
-
-/** The remaining decision window, as a chip that turns urgent near zero. */
-@Composable
-private fun CountdownChip(expiresAt: Long?, nowEpochSeconds: Long, isTicket: Boolean = false) {
-    // A ticket counts down a day-scale window: coarse label, no seconds, amber
-    // only inside the final 24h. A hold keeps the per-second label and goes red
-    // near expiry, because a hold timing out is a denial.
-    val label = (if (isTicket) Expiry.coarseLabel(expiresAt, nowEpochSeconds)
-        else Expiry.label(expiresAt, nowEpochSeconds)) ?: return
+private fun CountdownChip(expiresAt: Long?, nowEpochSeconds: Long, isTicket: Boolean, left: Boolean = false) {
+    val compact = Expiry.compactLabel(expiresAt, nowEpochSeconds, isTicket) ?: return
     val expired = Expiry.isExpired(expiresAt, nowEpochSeconds)
-    val urgent = if (isTicket) Expiry.isTicketUrgent(expiresAt, nowEpochSeconds)
-        else expired || Expiry.isUrgent(expiresAt, nowEpochSeconds)
-    val status = StrazaTheme.status
-    // Calm is the brand amber on its 13% tint. Urgency uses the semantic hues.
-    val (content, bg) = when {
-        isTicket && (urgent || expired) -> status.expiredFg to status.expiredBg // amber warn
-        !isTicket && urgent -> status.deniedFg to status.deniedBg               // hold: red
-        else -> MaterialTheme.colorScheme.primary to
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
-    }
+    val label = if (left && !expired) "$compact left" else compact
+    val hot = expired || Expiry.isUrgent(expiresAt, nowEpochSeconds)
+    val content = if (hot) StrazaTheme.status.deniedFg else MaterialTheme.colorScheme.onSurface
+    val bg = if (hot) StrazaTheme.status.deniedBg else MaterialTheme.colorScheme.surfaceVariant
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(8.dp))
@@ -734,9 +561,10 @@ private fun CountdownChip(expiresAt: Long?, nowEpochSeconds: Long, isTicket: Boo
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ClockIcon(content)
+        // Tabular figures keep the digits a fixed width while they count down.
         Text(
-            if (expired) "expired" else label,
-            fontSize = 13.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold, color = content,
+            label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = content,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
         )
     }
 }
@@ -784,16 +612,6 @@ private fun GhostButton(text: String, enabled: Boolean = true, modifier: Modifie
     ) { Text(text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
 }
 
-/** Deny is an outline with danger-coloured content. Red is not used as a fill. */
-@Composable
-private fun DenyButton(enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick, enabled = enabled, modifier = modifier.height(52.dp),
-        shape = RoundedCornerShape(14.dp),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = StrazaTheme.status.deniedFg),
-    ) { Text("Deny", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
-}
-
 /** A centered state: loading, empty, fail-closed or re-pair, with an optional action. */
 @Composable
 private fun StateBlock(
@@ -807,7 +625,10 @@ private fun StateBlock(
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.semantics { heading() },
+        )
         Text(
             body, fontSize = 13.sp, textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.widthIn(max = 300.dp),
@@ -924,11 +745,24 @@ private fun EnrollmentScreen(
             modifier = Modifier.fillMaxWidth(),
             onClick = actions::startScan,
         )
-        TextButton(onClick = { manual = !manual }, enabled = !state.busy) {
+        TextButton(
+            onClick = {
+                if (manual) payload = ""
+                manual = !manual
+            },
+            enabled = !state.busy,
+        ) {
             Text(if (manual) "Hide manual entry" else "Enter the code manually")
         }
 
         if (manual) {
+            // The scroll keeps the focused field above the keyboard but not the
+            // button under it, so the button follows the keyboard and the code.
+            val enrollInView = remember { BringIntoViewRequester() }
+            val keyboard = WindowInsets.ime.getBottom(LocalDensity.current)
+            LaunchedEffect(keyboard, payload) {
+                if (keyboard > 0) enrollInView.bringIntoView()
+            }
             OutlinedTextField(
                 value = payload,
                 onValueChange = { payload = it },
@@ -942,7 +776,7 @@ private fun EnrollmentScreen(
             GhostButton(
                 "Enroll",
                 enabled = !state.busy && payload.isNotBlank(),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().bringIntoViewRequester(enrollInView),
                 onClick = { actions.enroll(payload) },
             )
         }
@@ -1165,111 +999,135 @@ private fun ReticleCorners() {
     }
 }
 
-// Approvals: header, tabs, Decide and Activity
+// Approvals: header, the three tabs and the bottom bar
 
+/**
+ * The enrolled root. The bottom bar's surface runs to the screen's bottom edge
+ * with its content above the bottom inset. The rest keeps the top and side insets.
+ */
 @Composable
-private fun ApprovalsScreen(state: UiState.Approvals, actions: AppActions) {
-    Column(
-        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+private fun ApprovalsScreen(state: UiState.Approvals, actions: AppActions, versionLabel: String) {
+    // The bar's number and the lanes come from this one queue.
+    val queue = (state.screen as? ApprovalScreen.Pending)?.let { PendingQueue.of(it.requests) }
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
+        ) {
+            Header(state, actions)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when (state.tab) {
+                    ApprovalTab.Decide -> DecideTab(state, queue, actions, versionLabel)
+                    ApprovalTab.Activity -> ActivityTab(state, actions)
+                    ApprovalTab.Settings -> SettingsTab(state, actions, versionLabel)
+                }
+            }
+        }
+        BottomBar(state.tab, waiting = queue?.count ?: 0, onSelect = actions::selectTab)
+    }
+}
+
+/** The bar with To decide, Activity and Settings. To decide carries the one count. */
+@Composable
+private fun BottomBar(tab: ApprovalTab, waiting: Int, onSelect: (ApprovalTab) -> Unit) {
+    val line = MaterialTheme.colorScheme.outline
+    Row(
+        // selectableGroup here plus Role.Tab on each item: TalkBack announces
+        // "tab, selected, 1 of 3" instead of an anonymous clickable.
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .drawBehind { drawLine(line, Offset(0f, 0.5.dp.toPx()), Offset(size.width, 0.5.dp.toPx()), 1.dp.toPx()) }
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+            .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 10.dp)
+            .selectableGroup(),
     ) {
-        // Export is offered only on Activity, and only when the feed has rows.
-        val canExport = state.tab == ApprovalTab.Activity &&
-            (state.activity as? ActivityScreen.Resolved)?.items?.isNotEmpty() == true
-        Header(
-            onRefresh = actions::refresh,
-            refreshEnabled = !state.busy,
-            deploymentName = state.deploymentName,
-            deployments = state.deployments,
-            activeProjectId = state.activeProjectId,
-            onSwitch = actions::switchDeployment,
-            onAdd = actions::addDeployment,
-            onExport = if (canExport) actions::exportActivity else null,
-            onNotifications = actions::openNotificationSettings,
-            onRemove = if (state.deploymentName != null) actions::removeDeployment else null,
-        )
-
-        // The amber badge counts blocking work only; tickets go in the quiet pill.
-        val queue = (state.screen as? ApprovalScreen.Pending)?.let { PendingQueue.of(it.requests) }
-        TabBar(
-            tab = state.tab,
-            blockingCount = queue?.blocking?.size ?: 0,
-            ticketCount = queue?.tickets?.size ?: 0,
-            onSelect = actions::selectTab,
-        )
-
-        when (state.tab) {
-            ApprovalTab.Decide -> DecideTab(state, actions)
-            ApprovalTab.Activity -> ActivityTab(state, actions)
+        BarItem("To decide", TAB_DECIDE_PATH, tab == ApprovalTab.Decide, badge = waiting, modifier = Modifier.weight(1f)) {
+            onSelect(ApprovalTab.Decide)
+        }
+        BarItem("Activity", TAB_ACTIVITY_PATH, tab == ApprovalTab.Activity, modifier = Modifier.weight(1f)) {
+            onSelect(ApprovalTab.Activity)
+        }
+        BarItem("Settings", TAB_SETTINGS_PATH, tab == ApprovalTab.Settings, modifier = Modifier.weight(1f)) {
+            onSelect(ApprovalTab.Settings)
         }
     }
 }
 
-/** The segmented tab strip: an outlined plate with the selected tab as a raised card. */
 @Composable
-private fun TabBar(tab: ApprovalTab, blockingCount: Int, ticketCount: Int, onSelect: (ApprovalTab) -> Unit) {
-    Row(
-        // selectableGroup here plus Role.Tab on each item: TalkBack announces
-        // "tab, selected, 1 of 2" instead of an anonymous clickable.
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 18.dp, end = 18.dp, bottom = 4.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-            .padding(3.dp)
-            .selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        TabItem(
-            "To decide", tab == ApprovalTab.Decide,
-            count = blockingCount.takeIf { it > 0 },
-            quietCount = ticketCount.takeIf { it > 0 },
-            modifier = Modifier.weight(1f),
-        ) { onSelect(ApprovalTab.Decide) }
-        TabItem(
-            "Activity", tab == ApprovalTab.Activity, count = null, quietCount = null,
-            modifier = Modifier.weight(1f),
-        ) { onSelect(ApprovalTab.Activity) }
-    }
-}
-
-@Composable
-private fun TabItem(
+private fun BarItem(
     label: String,
+    icon: String,
     selected: Boolean,
-    count: Int?,
-    quietCount: Int?,
     modifier: Modifier = Modifier,
+    badge: Int = 0,
     onClick: () -> Unit,
 ) {
-    Row(
+    val accent = MaterialTheme.colorScheme.primary
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
         modifier = modifier
-            .heightIn(min = 44.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) MaterialTheme.colorScheme.surface else Color.Transparent)
-            .then(
-                if (selected) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(9.dp))
-                else Modifier
-            )
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(12.dp))
             .selectable(selected = selected, role = Role.Tab, onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
     ) {
+        Box(Modifier.size(width = 56.dp, height = 28.dp)) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) accent.copy(alpha = 0.13f) else Color.Transparent),
+                contentAlignment = Alignment.Center,
+            ) {
+                PathIcon(icon, grid = 20f, stroke = 1.7f, tint = if (selected) accent else muted, size = 20.dp)
+            }
+            if (badge > 0) {
+                Text(
+                    "$badge",
+                    fontSize = 10.5.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimary, textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-6).dp, y = (-3).dp)
+                        .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(accent)
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .semantics { contentDescription = "$badge waiting" },
+                )
+            }
+        }
         Text(
             label,
-            fontSize = 14.5.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium,
+            color = if (selected) MaterialTheme.colorScheme.onSurface else muted,
         )
-        count?.let { CountPill(it) }
-        quietCount?.let { QuietCountPill(it) }
     }
 }
 
-// Decide
+/** A lane or date-group header: the name and, when given, a short note on the same line. */
+@Composable
+private fun LaneHeader(name: String, note: String?, modifier: Modifier = Modifier) {
+    Row(modifier.padding(horizontal = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            name, Modifier.alignByBaseline(),
+            fontSize = 13.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        if (note != null) {
+            Text(note, Modifier.alignByBaseline(), fontSize = 12.5.sp, lineHeight = 17.sp, color = StrazaTheme.faint)
+        }
+    }
+}
+
+// To decide
 
 @Composable
-private fun DecideTab(state: UiState.Approvals, actions: AppActions) {
+private fun DecideTab(state: UiState.Approvals, queue: PendingQueue?, actions: AppActions, versionLabel: String) {
     Column(Modifier.fillMaxSize()) {
         state.notice?.let {
             Box(Modifier.padding(16.dp)) { Notice(it, actions::dismissNotice) }
@@ -1308,6 +1166,18 @@ private fun DecideTab(state: UiState.Approvals, actions: AppActions) {
             is ApprovalScreen.Suspended ->
                 StateBlock("Pairing suspended", screen.reason)
 
+            // The deployment refused this build. Nothing is destroyed, and the
+            // poll waits for this button or the next return to the app.
+            is ApprovalScreen.UpdateRequired -> {
+                val line = updateLine(screen.minBuild, versionLabel)
+                StateBlock(
+                    "Update the app",
+                    "This deployment needs a newer version of Straza Approver. Update the app, then open it " +
+                        "again. Your pairing and key are kept." + if (line.isEmpty()) "" else "\n\n$line",
+                    action = { PrimaryButton("Check again", onClick = actions::refresh) },
+                )
+            }
+
             is ApprovalScreen.CannotReach ->
                 StateBlock(
                     "Can't reach Straza",
@@ -1318,128 +1188,124 @@ private fun DecideTab(state: UiState.Approvals, actions: AppActions) {
             is ApprovalScreen.Untrusted ->
                 UntrustedBlock(screen.reason, enabled = !state.busy, onReEnroll = actions::reEnroll)
 
-            is ApprovalScreen.Pending -> {
-                // Two lanes: blocking work has an AI agent frozen on the call and
-                // a window measured in seconds, a ticket has neither. Server
-                // order is preserved inside each lane.
-                val queue = PendingQueue.of(screen.requests)
-                if (queue.isEmpty) {
-                    StateBlock("Nothing waiting", "You're all caught up. New requests appear here and buzz your phone.")
+            is ApprovalScreen.Pending ->
+                if (queue == null || queue.isEmpty) {
+                    StateBlock("Nothing waiting", "New requests appear here.")
                 } else {
-                    LazyColumn(
-                        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        // The blocking header shows even at zero, to say that nothing
-                        // is blocking. The ticket header is omitted when empty.
-                        item(key = "h-blocking") {
-                            QueueHeader(
-                                "Blocking now",
-                                count = queue.blocking.size,
-                                note = if (queue.blocking.isEmpty()) "No agent is waiting on you right now." else null,
-                            )
-                        }
-                        items(queue.blocking, key = { it.id }) { PendingCard(it, state.nowEpochSeconds) { actions.select(it) } }
-
-                        if (queue.tickets.isNotEmpty()) {
-                            item(key = "h-tickets") {
-                                QueueHeader(
-                                    "Tickets",
-                                    count = queue.tickets.size,
-                                    note = "The agent isn't waiting on these. Decide within the window.",
-                                )
-                            }
-                            items(queue.tickets, key = { it.id }) { PendingCard(it, state.nowEpochSeconds) { actions.select(it) } }
-                        }
-                    }
+                    DecideLanes(queue, state.nowEpochSeconds, actions)
                 }
-            }
         }
     }
 }
 
-/** A lane header on the Decide queue: the class name, its count and a one-line note. */
+/** updateLine names the build the deployment needs, when it said, and the one installed. */
+private fun updateLine(minBuild: Int?, versionLabel: String): String =
+    listOfNotNull(
+        minBuild?.let { "Needed: build $it or newer." },
+        versionLabel.takeIf { it.isNotBlank() }?.let { "Installed: $it" },
+    ).joinToString(" ")
+
+/**
+ * The two lanes. Decide now holds the calls an AI agent is stopped on, and
+ * always shows so that an empty lane says so. Tickets shows only with rows.
+ * Server order is kept inside each lane.
+ */
 @Composable
-private fun QueueHeader(label: String, count: Int, note: String? = null) {
-    Column(
-        modifier = Modifier.padding(top = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+private fun DecideLanes(queue: PendingQueue, nowEpochSeconds: Long, actions: AppActions) {
+    val holds = queue.blocking.size
+    LazyColumn(
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(
-                label.uppercase(),
-                fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.6.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                "$count", fontSize = 11.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold,
-                color = StrazaTheme.faint,
+        item(key = "h-decide") {
+            LaneHeader(
+                "Decide now",
+                when (holds) {
+                    0 -> "0 · no agent is waiting on you"
+                    1 -> "1 · an agent is waiting"
+                    else -> "$holds · an agent is waiting on each"
+                },
+                Modifier.padding(top = 6.dp),
             )
         }
-        note?.let {
-            Text(it, fontSize = 13.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium, color = StrazaTheme.faint)
+        items(queue.blocking, key = { it.id }) { PendingCard(it, nowEpochSeconds) { actions.select(it) } }
+        if (queue.tickets.isNotEmpty()) {
+            item(key = "h-tickets") {
+                LaneHeader("Tickets", "${queue.tickets.size} · no agent is waiting", Modifier.padding(top = 10.dp))
+            }
+            items(queue.tickets, key = { it.id }) { PendingCard(it, nowEpochSeconds) { actions.select(it) } }
         }
     }
 }
 
-/** A pending request, as a tappable card that opens the decision screen. */
+/** A pending request as one button that opens the decision screen. */
 @Composable
 private fun PendingCard(request: PendingRequest, nowEpochSeconds: Long, onClick: () -> Unit) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(14.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val args = ArgsLine.of(request.argsPreview)
+    val where = request.app.ifBlank { if (request.runsOnAgentMachine) "on the agent's machine" else "" }
+    val who = DecidedAttribution.requesterOnCard(request.requester, request.requesterKind)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 12.dp, end = 12.dp, top = 11.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // No class badge here: the lane header names the class, and a
-                // badge would take width from the title. The title is the
-                // humanized summary; the wire identity is on the decision screen.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
                 Text(
-                    request.toolTitle, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                    request.actionTitle,
+                    fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                CountdownChip(request.expiresAtEpochSeconds, nowEpochSeconds, isTicket = request.isTicket)
+                if (where.isNotEmpty()) {
+                    Text(where, fontSize = 12.5.sp, lineHeight = 17.sp, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CountdownChip(request.expiresAtEpochSeconds, nowEpochSeconds, request.isTicket)
+        }
+        Text(
+            args.text,
+            fontSize = 13.sp, lineHeight = 18.sp,
+            color = if (args.warn) StrazaTheme.status.expiredFg else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (who.isNotBlank()) {
                 Text(
-                    request.requester, fontSize = 13.5.sp, fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    who, fontSize = 12.5.sp, lineHeight = 17.sp, color = StrazaTheme.faint,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                 )
-                // The box takes the slack, so a long rule id ellipsizes inside
-                // its plate while the chevron stays at the row's end.
-                Box(Modifier.weight(1f)) { MetaChip(request.ruleId) }
-                Chevron(MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (DecidedAttribution.isNhi(request.requesterKind)) AgentTag()
         }
     }
 }
 
-/** Small mono metadata on a `surfaceVariant` plate. For rule ids and similar, not for prose. */
+/** The outlined tag beside a requester that is a non-human identity. */
 @Composable
-private fun MetaChip(text: String, modifier: Modifier = Modifier) {
-    if (text.isBlank()) return
+private fun AgentTag() {
     Text(
-        text,
-        fontSize = 13.sp, fontFamily = Mono, fontWeight = FontWeight.Medium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+        "AI AGENT",
+        fontSize = 10.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+        modifier = Modifier
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(5.dp))
+            .padding(horizontal = 6.dp, vertical = 1.dp),
     )
 }
 
-// Activity: timeline, filters and date groups
+// Activity: filters, date groups and rows
 
 @Composable
 private fun ActivityTab(state: UiState.Approvals, actions: AppActions) {
     Column(Modifier.fillMaxSize()) {
-        // Header actions (export, push settings) fire from either tab, so the
-        // notice renders on both.
+        // Export fires from this tab, so its notice renders here too.
         state.notice?.let {
             Box(Modifier.padding(16.dp)) { Notice(it, actions::dismissNotice) }
         }
@@ -1482,13 +1348,15 @@ private fun ActivityTabBody(state: UiState.Approvals, actions: AppActions) {
                         val idx = expandedId?.let { flatKeys.indexOf(it) } ?: -1
                         if (idx >= 0) listState.animateScrollToItem(idx)
                     }
-                    LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 12.dp)) {
+                    LazyColumn(state = listState, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                         groups.forEach { (bucket, rows) ->
-                            item(key = "h-$bucket") { GroupHeader(bucket) }
-                            items(rows, key = { it.id }) { item ->
-                                TimelineRow(
+                            item(key = "h-$bucket") {
+                                LaneHeader(bucket, note = null, modifier = Modifier.padding(top = 10.dp, bottom = 8.dp))
+                            }
+                            itemsIndexed(rows, key = { _, it -> it.id }) { i, item ->
+                                ActivityRow(
                                     item, state.nowEpochSeconds, state.thisDeviceId,
-                                    first = item == rows.first(), last = item == rows.last(),
+                                    first = i == 0, last = i == rows.lastIndex,
                                     expanded = expandedId == item.id,
                                     onToggle = { expandedId = if (expandedId == item.id) null else item.id },
                                 )
@@ -1507,7 +1375,7 @@ private fun FilterChips(all: List<ResolvedRequest>, selected: ResolvedState?, on
     Row(
         // selectableGroup plus per-chip selected semantics: TalkBack announces
         // "Approved, 3, selected" instead of four anonymous clickables.
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 4.dp).selectableGroup(),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp).selectableGroup(),
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Chip("All", all.size, selected == null) { onFilter(null) }
@@ -1548,22 +1416,36 @@ private fun Chip(label: String, count: Int, selected: Boolean, onClick: () -> Un
     }
 }
 
-@Composable
-private fun GroupHeader(bucket: String) {
-    Text(
-        bucket.uppercase(),
-        fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.6.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 6.dp),
-    )
+/**
+ * Draws one lazy item's slice of a rounded, outlined card, so a date group's
+ * rows read as one card while each row stays its own lazy item. A slice that
+ * is not at an end draws its outline past its own bounds and clips, which
+ * leaves only the sides, plus a divider at its top.
+ */
+private fun Modifier.cardSlice(first: Boolean, last: Boolean, fill: Color, line: Color): Modifier = drawBehind {
+    val r = CORNER_RADIUS.toPx()
+    val sw = 1.dp.toPx()
+    val top = if (first) 0f else -2 * r
+    val bottom = if (last) size.height else size.height + 2 * r
+    clipRect {
+        drawRoundRect(fill, Offset(0f, top), Size(size.width, bottom - top), CornerRadius(r))
+        drawRoundRect(
+            line, Offset(sw / 2, top + sw / 2), Size(size.width - sw, bottom - top - sw), CornerRadius(r),
+            style = Stroke(sw),
+        )
+        if (!first) drawLine(line, Offset(0f, sw / 2), Offset(size.width, sw / 2), sw)
+    }
 }
 
+private val CORNER_RADIUS = 14.dp
+
 /**
- * A resolved row on the timeline. Tapping expands it to show the rule and the
- * agent's stated reason. Read-only: nothing here leads to a decision.
+ * A resolved row: the outcome mark, the action and app, the line that says who
+ * decided and what happened after, and the age. Tapping folds the detail open
+ * inside the card. Read-only: nothing here leads to a decision.
  */
 @Composable
-private fun TimelineRow(
+private fun ActivityRow(
     item: ResolvedRequest,
     nowEpochSeconds: Long,
     thisDeviceId: String?,
@@ -1575,115 +1457,128 @@ private fun TimelineRow(
     // A ticket's `state` stays approved after consumption, so the outcome shown
     // is derived (used, grant active, unused), not read off `state`.
     val outcome = ActivityOutcome.of(item, nowEpochSeconds)
-    val color = outcomeColor(outcome)
-    Row(
-        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 18.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val inner = CORNER_RADIUS - 1.dp
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .cardSlice(first, last, MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.outline)
+            .padding(start = 1.dp, end = 1.dp, top = if (first) 1.dp else 0.dp, bottom = if (last) 1.dp else 0.dp)
+            .clip(
+                RoundedCornerShape(
+                    topStart = if (first) inner else 0.dp, topEnd = if (first) inner else 0.dp,
+                    bottomStart = if (last) inner else 0.dp, bottomEnd = if (last) inner else 0.dp,
+                ),
+            ),
     ) {
-        Box(Modifier.width(16.dp).fillMaxHeight()) {
-            RailAndNode(outcomeFilled(outcome), color, first, last)
-        }
-        Column(
-            // No ripple: this column expands on tap, so the indication's bounds
-            // would jump to the full detail height mid-animation, which draws
-            // as a large flash on iOS. The expansion and the caret flip are the
-            // click feedback.
-            Modifier.weight(1f)
+        Row(
+            // No ripple: the row grows on tap, so the indication's bounds would
+            // jump to the full detail height mid-animation, which draws as a
+            // large flash on iOS. The detail opening is the click feedback.
+            Modifier
+                .fillMaxWidth()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = onToggle,
                 )
-                .padding(vertical = 13.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+                .semantics { stateDescription = if (expanded) "expanded" else "collapsed" }
+                .padding(horizontal = 11.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutcomeMark(ActivityLine.mark(outcome))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    item.toolTitle, fontSize = 14.5.sp, fontWeight = FontWeight.Medium,
+                    buildAnnotatedString {
+                        append(item.actionTitle)
+                        if (item.app.isNotBlank()) {
+                            withStyle(SpanStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal, color = muted)) {
+                                append(" ${item.app}")
+                            }
+                        }
+                    },
+                    fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
-                RelativeTime.label(item.decidedAtEpochSeconds, nowEpochSeconds)?.let {
-                    Text(it, fontSize = 13.sp, fontFamily = Mono, fontWeight = FontWeight.Medium, color = StrazaTheme.faint)
-                }
-                Text(if (expanded) "▴" else "▾", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StatusIcon(outcomeGlyphState(outcome), color, size = 13.dp)
-                Text(outcomeLabel(outcome), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = color, maxLines = 1)
                 Text(
-                    activitySubline(item, outcome, nowEpochSeconds, thisDeviceId), fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    ActivityLine.text(item, outcome, nowEpochSeconds, thisDeviceId),
+                    fontSize = 12.5.sp, lineHeight = 17.sp, color = muted,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (expanded) ActivityDetail(item, outcome, nowEpochSeconds, thisDeviceId)
+            RelativeTime.label(item.decidedAtEpochSeconds, nowEpochSeconds)?.let {
+                Text(it, fontSize = 12.sp, lineHeight = 16.sp, color = StrazaTheme.faint, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+            }
+        }
+        if (expanded) {
+            val line = MaterialTheme.colorScheme.outline
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .drawBehind { drawLine(line, Offset(0f, 0.5.dp.toPx()), Offset(size.width, 0.5.dp.toPx()), 1.dp.toPx()) }
+                    .padding(start = 11.dp, end = 11.dp, top = 4.dp, bottom = 10.dp),
+            ) {
+                ActivityDetail(item, outcome, nowEpochSeconds, thisDeviceId)
+            }
         }
     }
 }
 
-/**
- * The expanded detail of a resolved row. The agent's stated reason keeps the
- * unverified-claim framing of the decision screen.
- */
+/** The round outcome mark at the start of an Activity row: a tick, a cross or a dash. */
+@Composable
+private fun OutcomeMark(mark: ActivityMark) {
+    val status = StrazaTheme.status
+    val (fg, bg, path) = when (mark) {
+        ActivityMark.OK -> Triple(status.approvedFg, status.approvedBg, MARK_OK_PATH)
+        ActivityMark.NO -> Triple(status.deniedFg, status.deniedBg, MARK_NO_PATH)
+        ActivityMark.IDLE -> Triple(MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceVariant, MARK_IDLE_PATH)
+    }
+    Box(
+        Modifier.padding(top = 1.dp, end = 2.dp).size(22.dp).clip(CircleShape).background(bg),
+        contentAlignment = Alignment.Center,
+    ) {
+        PathIcon(path, grid = 12f, stroke = 1.7f, tint = fg, size = 12.dp)
+    }
+}
+
+/** The expanded detail of a resolved row, drawn with the decision screen's cards, rows and block headers. */
 @Composable
 private fun ActivityDetail(item: ResolvedRequest, outcome: ActivityOutcome, nowEpochSeconds: Long, thisDeviceId: String?) {
     Column(Modifier.padding(top = 7.dp, bottom = 2.dp, end = 2.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        // The wire identity, which the collapsed row's humanized title omits.
-        // The console, Slack and the audit record use this string.
-        if (item.toolWire.isNotBlank()) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("TOOL", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(item.toolWire, fontSize = 13.sp, fontFamily = Mono, color = MaterialTheme.colorScheme.onSurface)
-            }
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("RULE", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(item.ruleId.ifBlank { "–" }, fontSize = 13.sp, fontFamily = Mono, color = MaterialTheme.colorScheme.onSurface)
-        }
-        // Local wall time plus UTC offset, so the row reconciles against the
-        // server's audit record without timezone arithmetic.
-        AuditStamp.local(item.decidedAtEpochSeconds)?.let {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("DECIDED", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(it, fontSize = 13.sp, fontFamily = Mono, color = MaterialTheme.colorScheme.onSurface)
-            }
-        }
-        // The agent session that raised it, when the server sent one.
-        ExecutionContext.line(item.sessionId, item.harness)?.let {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("SESSION", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(it, fontSize = 13.sp, fontFamily = Mono, color = MaterialTheme.colorScheme.onSurface)
-            }
-        }
-        item.argsPreview?.let { ParamsBlock(it) }
+        KvRows(
+            listOfNotNull(
+                // The wire identity, which the collapsed row's humanized title omits.
+                // The console, Slack and the audit record use this string.
+                item.toolWire.takeIf { it.isNotBlank() }?.let { Triple("Tool", it, true) },
+                Triple("Policy rule", item.ruleId.ifBlank { "–" }, true),
+                // Local wall time plus UTC offset, so the row reconciles against the
+                // server's audit record without timezone arithmetic.
+                AuditStamp.local(item.decidedAtEpochSeconds)?.let { Triple("Decided", it, true) },
+                // The agent session that raised it, when the server sent one.
+                ExecutionContext.line(item.sessionId, item.harness)?.let { Triple("Session", it, true) },
+            ),
+        )
+        item.argsPreview?.takeIf { it.preview.isNotBlank() }?.let { ArgsBlock(item.id, item.kind, it) }
         // The use window: a ticket's grant, or a hold's short retry window on
         // servers that send one.
         if (item.grantExpiresAtEpochSeconds != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(if (item.isTicket) "GRANT" else "RUN", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    when (outcome) {
-                        ActivityOutcome.USED -> "Used" + (item.consumedBy?.let { " by $it" } ?: "") +
-                            (RelativeTime.label(item.consumedAtEpochSeconds, nowEpochSeconds)?.let { " · $it" } ?: "")
-                        ActivityOutcome.GRANT_ACTIVE ->
-                            "Active · agent can act " + (Expiry.coarseLabel(item.grantExpiresAtEpochSeconds, nowEpochSeconds) ?: "")
-                        ActivityOutcome.RAN_ONCE -> "Ran once" + (item.consumedBy?.let { " · session $it" } ?: "") +
-                            (RelativeTime.label(item.consumedAtEpochSeconds, nowEpochSeconds)?.let { " · $it" } ?: "")
-                        ActivityOutcome.RUN_PENDING ->
-                            "Not run yet · retry window " + (Expiry.label(item.grantExpiresAtEpochSeconds, nowEpochSeconds) ?: "open")
-                        ActivityOutcome.NOT_RUN -> "Not run · the retry window closed"
-                        else -> "Grant window expired unused"
-                    },
-                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface,
-                )
+            val use = when (outcome) {
+                ActivityOutcome.USED -> "Used" + (item.consumedBy?.let { " by $it" } ?: "") +
+                    (RelativeTime.label(item.consumedAtEpochSeconds, nowEpochSeconds)?.let { " · $it" } ?: "")
+                ActivityOutcome.GRANT_ACTIVE ->
+                    "Active · agent can act " + (Expiry.coarseLabel(item.grantExpiresAtEpochSeconds, nowEpochSeconds) ?: "")
+                ActivityOutcome.RAN_ONCE -> "Ran once" + (item.consumedBy?.let { " · session $it" } ?: "") +
+                    (RelativeTime.label(item.consumedAtEpochSeconds, nowEpochSeconds)?.let { " · $it" } ?: "")
+                ActivityOutcome.RUN_PENDING ->
+                    "Not run yet · retry window " + (Expiry.label(item.grantExpiresAtEpochSeconds, nowEpochSeconds) ?: "open")
+                ActivityOutcome.NOT_RUN -> "Not run · the retry window closed"
+                else -> "Grant window expired unused"
             }
+            KvRows(listOf(Triple(if (item.isTicket) "Grant" else "Run", use, false)))
         }
-        if (item.justification.isNotBlank()) {
-            UnverifiedClaim(item.justification)
-        } else {
-            Text("No reason was recorded for this request.", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = StrazaTheme.faint)
-        }
+        AgentReason(item.justification)
         // The decider's own words, kept apart from the agent's claim above.
         if (item.decidedReason.isNotBlank()) {
             DeciderReason(
@@ -1692,13 +1587,12 @@ private fun ActivityDetail(item: ResolvedRequest, outcome: ActivityOutcome, nowE
                 surfaceTag = DecidedAttribution.surfaceTag(item.decidedViaSurface, item.decidedViaDeviceId, thisDeviceId),
             )
         }
-        item.argsPreview?.let { ArgsMeta(it) }
     }
 }
 
 /**
- * The decider's recorded words, drawn as the visual opposite of
- * [UnverifiedClaim]: solid edge, amber attribution, upright text. A reason
+ * The decider's recorded words, drawn apart from [AgentReason]: a plate, an
+ * amber edge and an amber attribution. A reason
  * longer than [REASON_FOLD_CHARS] or spanning several lines folds to a one-line
  * snippet with an explicit "Show all".
  */
@@ -1760,65 +1654,77 @@ private fun DeciderReason(reason: String, decidedBy: String?, surfaceTag: String
 /** The fold threshold for a decider reason, the same one the approvals page uses. */
 private const val REASON_FOLD_CHARS = 160
 
-/**
- * The connector rail and node. The top half is hidden on the first item and
- * the bottom half on the last, so the line reads as a single timeline.
- */
+// Settings
+
 @Composable
-private fun RailAndNode(filled: Boolean, color: Color, first: Boolean, last: Boolean) {
-    val line = MaterialTheme.colorScheme.outline
-    val surface = MaterialTheme.colorScheme.surface
-    Canvas(Modifier.fillMaxSize()) {
-        val cx = size.width / 2f
-        val nodeY = 24.dp.toPx()
-        val sw = 1.5.dp.toPx()
-        if (!first) drawLine(line, Offset(cx, 0f), Offset(cx, nodeY), strokeWidth = sw)
-        if (!last) drawLine(line, Offset(cx, nodeY), Offset(cx, size.height), strokeWidth = sw)
-        val r = 5.5.dp.toPx()
-        // See outcomeFilled for what a filled node means.
-        if (!filled) {
-            drawCircle(surface, radius = r, center = Offset(cx, nodeY))
-            drawCircle(color, radius = r, center = Offset(cx, nodeY), style = Stroke(width = r * 0.55f))
-        } else {
-            drawCircle(color.copy(alpha = 0.22f), radius = r * 1.7f, center = Offset(cx, nodeY))
-            drawCircle(color, radius = r, center = Offset(cx, nodeY))
+private fun SettingsTab(state: UiState.Approvals, actions: AppActions, versionLabel: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        state.notice?.let { Notice(it, actions::dismissNotice) }
+        SettingsGroupLabel("NOTIFICATIONS")
+        KvCard {
+            SettingsRow("Push service", "Who tells this phone that a request is waiting", onClick = actions::openNotificationSettings)
         }
+        SettingsGroupLabel("DEPLOYMENTS")
+        KvCard {
+            SettingsRow("Add deployment", "Pair this phone with another Straza server", onClick = actions::addDeployment)
+            state.deploymentName?.let { name ->
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                // The danger colour, and only a confirmation behind it.
+                SettingsRow("Remove this deployment", name, danger = true, onClick = actions::removeDeployment)
+            }
+        }
+        VersionFooter(versionLabel)
     }
 }
 
-/**
- * The second line of an activity row: "nova · by kim · this phone", "nova ·
- * used by agent-7", "scout · ran once". The surface clause appears only on rows
- * that carry `decided_via` (openapi 0.63.0); older servers omit it.
- */
-private fun activitySubline(
-    item: ResolvedRequest,
-    outcome: ActivityOutcome,
-    nowEpochSeconds: Long,
-    thisDeviceId: String?,
-): String {
-    val detail = when (outcome) {
-        ActivityOutcome.USED -> "used" + (item.consumedBy?.let { " by $it" } ?: "")
-        ActivityOutcome.GRANT_ACTIVE ->
-            Expiry.coarseLabel(item.grantExpiresAtEpochSeconds, nowEpochSeconds)?.let { "agent can act · $it" }
-                ?: "grant active"
-        ActivityOutcome.UNUSED -> "grant expired · unused"
-        ActivityOutcome.RAN_ONCE -> "ran once"
-        ActivityOutcome.RUN_PENDING -> "not run yet"
-        ActivityOutcome.NOT_RUN -> "not run"
-        ActivityOutcome.EXPIRED -> "no human decision"
-        ActivityOutcome.APPROVED, ActivityOutcome.DENIED, ActivityOutcome.UNKNOWN ->
-            item.decidedBy?.let { name ->
-                val clause = DecidedAttribution.surfaceClause(item.decidedViaSurface, item.decidedViaDeviceId, thisDeviceId)
-                if (clause != null) "by $name · $clause" else "decided by $name"
-            } ?: "resolved"
+@Composable
+private fun SettingsGroupLabel(text: String) {
+    Text(
+        text,
+        fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 8.dp),
+    )
+}
+
+/** A Settings entry: one button with a title, a line under it and a chevron. */
+@Composable
+private fun SettingsRow(title: String, sub: String, danger: Boolean = false, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(
+                title,
+                fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium,
+                color = if (danger) StrazaTheme.status.deniedFg else MaterialTheme.colorScheme.onSurface,
+            )
+            Text(sub, fontSize = 12.5.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Chevron(StrazaTheme.faint)
     }
-    return listOfNotNull(item.requester.takeIf { it.isNotBlank() }, detail).joinToString(" · ")
 }
 
 // Decision detail
 
-@OptIn(ExperimentalFoundationApi::class)
+/**
+ * The decision screen: the call, who asked, what an approval covers, then the
+ * pinned verbs. The verbs exist only while the window is open. The body
+ * scrolls between the pinned Back row and the verbs, so the keyboard and a
+ * long call never push either away.
+ */
 @Composable
 private fun DecisionScreen(request: PendingRequest, state: UiState.Approvals, actions: AppActions) {
     val expired = Expiry.isExpired(request.expiresAtEpochSeconds, state.nowEpochSeconds)
@@ -1827,119 +1733,225 @@ private fun DecisionScreen(request: PendingRequest, state: UiState.Approvals, ac
     // through actions.decide, so what is signed is what was on screen.
     var reasonOpen by remember(request.id) { mutableStateOf(false) }
     var reasonDraft by remember(request.id) { mutableStateOf("") }
-    // While the reason field is open, every draft change brings the button row
-    // back into view, so the keyboard and a growing reason cannot push
-    // Approve/Deny out of reach. It is a no-op when the row is already visible.
-    val verbsInView = remember { BringIntoViewRequester() }
-    LaunchedEffect(reasonOpen, reasonDraft) {
-        if (reasonOpen) verbsInView.bringIntoView()
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .imePadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { actions.select(null) }, enabled = !state.busy) { Text("←  Back") }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val amber = StrazaTheme.status.expiredFg
+    Column(Modifier.fillMaxSize().imePadding()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BackLink(enabled = !state.busy) { actions.select(null) }
             Spacer(Modifier.weight(1f))
             ClassBadge(isTicket = request.isTicket)
         }
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    request.actionTitle,
+                    fontSize = 20.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                val where = request.app.ifBlank { if (request.runsOnAgentMachine) "on the agent's machine" else "" }
+                val tag = SummaryText.kindTag(request.kind)
+                if (tag != null) {
+                    // On the first baseline, so the pill stays on the first line when a long line wraps.
+                    val (line, toolFrom) = SummaryText.kindLine(request.kind, where, request.toolName)
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        KindPill(tag, Modifier.alignByBaseline())
+                        if (line.isNotEmpty()) {
+                            Text(
+                                buildAnnotatedString {
+                                    append(line)
+                                    toolFrom?.let { addStyle(SpanStyle(fontFamily = Mono, fontSize = 12.5.sp), it, line.length) }
+                                },
+                                fontSize = 13.5.sp, lineHeight = 18.sp, color = muted, modifier = Modifier.alignByBaseline(),
+                            )
+                        }
+                    }
+                } else if (where.isNotEmpty()) {
+                    Text(where, fontSize = 13.5.sp, lineHeight = 18.sp, color = muted)
+                }
+            }
 
-        Text(
-            if (expired) "This request has expired" else "Approve this action?",
-            fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface,
-        )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                CountdownChip(request.expiresAtEpochSeconds, state.nowEpochSeconds, request.isTicket, left = true)
+                if (!expired) {
+                    Text(
+                        if (request.isTicket) "to decide" else "then denied automatically",
+                        fontSize = 12.5.sp, lineHeight = 17.sp, color = StrazaTheme.faint,
+                    )
+                }
+            }
+            // A ticket approval opens a one-time grant window. Its length is
+            // policy and unknown until approval, so the text names no duration.
+            if (request.isTicket && !expired) {
+                Text(
+                    "Approving opens a one-time window for the agent to act. Denying is final for this ticket's window.",
+                    fontSize = 13.sp, lineHeight = 17.sp, color = muted,
+                )
+            }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CountdownChip(request.expiresAtEpochSeconds, state.nowEpochSeconds, isTicket = request.isTicket)
-            if (!expired) Text(
-                if (request.isTicket) "to decide · times out if left undecided" else "left to decide · denied automatically at zero",
-                fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            KvCard {
+                val (who, forWhom) = DecidedAttribution.requesterOnScreen(request.requester, request.requesterKind)
+                KvLine("Requested by", first = true) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Text(who.ifBlank { "–" }, fontSize = 13.5.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface)
+                            if (DecidedAttribution.isNhi(request.requesterKind)) AgentTag()
+                        }
+                        forWhom?.let { Text(it, fontSize = 12.sp, lineHeight = 16.sp, color = StrazaTheme.faint) }
+                    }
+                }
+                if (request.kind == "mcp.call" && request.app.isNotBlank()) {
+                    KvLine("MCP server") {
+                        Text(request.app, fontSize = 13.5.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+                if (request.kind == "mcp.call" && request.toolName.isNotBlank()) {
+                    KvLine("MCP tool") {
+                        Text(
+                            request.toolName,
+                            fontSize = 12.5.sp, lineHeight = 18.sp, fontFamily = Mono, color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                DecisionWords.appliesTo(request.argsPreview)?.let {
+                    KvLine("Applies to") { Text(it, fontSize = 13.5.sp, lineHeight = 18.sp, color = amber) }
+                }
+                // Once the window has closed nothing waits on the decision.
+                DecisionWords.agentStatus(request.isTicket, request.lane, request.kind)?.takeIf { !expired }?.let {
+                    KvLine("Agent") {
+                        Text(it, fontSize = 13.5.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+
+            ArgsBlock(request.id, request.kind, request.argsPreview)
+
+            AgentReason(request.justification)
+
+            DetailsFold(
+                request.id,
+                listOfNotNull(
+                    Triple("Policy rule", request.ruleId.ifBlank { "–" }, true),
+                    state.deploymentName?.takeIf { it.isNotBlank() }?.let { Triple("Deployment", it, false) },
+                    ExecutionContext.line(request.sessionId, request.harness)?.let { Triple("Session", it, true) },
+                    request.toolWire.takeIf { it.isNotBlank() }?.let { Triple("Tool", it, true) },
+                    request.argsPreview?.hashPrefix?.takeIf { it.isNotBlank() }?.let { Triple("Fingerprint", "sha256:$it", true) },
+                ),
             )
         }
 
-        KvCard {
-            // The deployment this decision signs for, repeated from the header.
-            state.deploymentName?.let {
-                KvRow("DEPLOYMENT", it)
-                KvDivider()
-            }
-            // Human words above, the wire identity beneath, as on the browser
-            // approval card.
-            KvRow("TOOL", request.toolTitle, wire = request.toolWire)
-            KvDivider()
-            RequesterKvRow(request.requester, request.requesterKind)
-            // The agent session that is asking. Servers before openapi 0.69.0
-            // omit it, and the row is then absent.
-            ExecutionContext.line(request.sessionId, request.harness)?.let {
-                KvDivider()
-                KvRow("SESSION", it, mono = true)
-            }
-            KvDivider()
-            KvRow("RULE", request.ruleId, mono = true)
-        }
-
-        // Facts first: the server's redacted call render, then the agent's
-        // unverified claim, then the hash-binding and truncation notes.
-        request.argsPreview?.let { ParamsBlock(it) }
-
-        if (request.justification.isNotBlank()) UnverifiedClaim(request.justification)
-
-        request.argsPreview?.let { ArgsMeta(it) }
-
-        state.notice?.let { Notice(it, actions::dismissNotice) }
-
-        when {
-            state.busy -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
-            }
-
-            expired -> Surface(
-                color = StrazaTheme.status.expiredBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    StatusIcon(ResolvedState.EXPIRED, StrazaTheme.status.expiredFg)
+        DecisionFooter {
+            state.notice?.let { Notice(it, actions::dismissNotice) }
+            if (expired) {
+                Surface(color = StrazaTheme.status.expiredBg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StatusIcon(ResolvedState.EXPIRED, amber)
+                        Text(
+                            "Expired · denied on timeout. If the action is still needed it must be requested again.",
+                            fontSize = 13.sp, color = amber,
+                        )
+                    }
+                }
+            } else {
+                if (reasonOpen) ReasonField(reasonDraft) { reasonDraft = it }
+                DecisionWords.unseenLine(request.argsPreview)?.let {
+                    Text(it, fontSize = 13.sp, lineHeight = 18.sp, color = amber)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { actions.decide(request, Verdict.DENY, reasonDraft) },
+                        enabled = !state.busy,
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        shape = RoundedCornerShape(13.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = StrazaTheme.status.deniedFg),
+                    ) { Text("Deny", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                    Button(
+                        onClick = { actions.decide(request, Verdict.APPROVE, reasonDraft) },
+                        enabled = !state.busy,
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        shape = RoundedCornerShape(13.dp),
+                    ) { Text("Approve", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PathIcon(FINGERPRINT_PATH, grid = 15f, stroke = 1.2f, tint = StrazaTheme.faint, size = 15.dp)
                     Text(
-                        "Expired · denied on timeout. If the action is still needed it must be requested again.",
-                        fontSize = 13.sp, color = StrazaTheme.status.expiredFg,
+                        "Your phone asks you to confirm next.",
+                        fontSize = 12.sp, lineHeight = 16.sp, color = StrazaTheme.faint, modifier = Modifier.weight(1f),
                     )
-                }
-            }
-
-            else -> {
-                AddReasonSection(
-                    open = reasonOpen,
-                    draft = reasonDraft,
-                    onOpen = { reasonOpen = true },
-                    onDraft = { reasonDraft = it },
-                )
-                Row(
-                    Modifier.fillMaxWidth().bringIntoViewRequester(verbsInView),
-                    horizontalArrangement = Arrangement.spacedBy(11.dp),
-                ) {
-                    DenyButton(enabled = true, modifier = Modifier.weight(1f)) { actions.decide(request, Verdict.DENY, reasonDraft) }
-                    PrimaryButton("Approve", modifier = Modifier.weight(1f)) { actions.decide(request, Verdict.APPROVE, reasonDraft) }
-                }
-                // A ticket approval opens a one-time grant window. Its length is
-                // policy and unknown until approval, so the text names no duration.
-                if (request.isTicket) {
-                    Text(
-                        "Approving opens a one-time window for the agent to act. Denying is final for this ticket's window.",
-                        fontSize = 13.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    FingerprintIcon(MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("You'll confirm with your fingerprint.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!reasonOpen) {
+                        TextButton(
+                            onClick = { reasonOpen = true },
+                            enabled = !state.busy,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                        ) { Text("Add a reason", fontSize = 12.5.sp) }
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
     }
+}
+
+/** KindPill is the filled tag that names the request's kind on the line under the decision screen's title. */
+@Composable
+private fun KindPill(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        fontSize = 10.5.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp,
+        color = MaterialTheme.colorScheme.onPrimary, maxLines = 1,
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(5.dp))
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
+}
+
+/** The accent Back link with a left chevron and a 48dp touch target. */
+@Composable
+private fun BackLink(enabled: Boolean, onClick: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    Row(
+        Modifier
+            .heightIn(min = 48.dp)
+            .widthIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.38f)
+            .padding(end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        PathIcon(BACK_PATH, grid = 16f, stroke = 1.8f, tint = accent, size = 16.dp)
+        Text("Back", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = accent)
+    }
+}
+
+/** The pinned bottom of the decision screen, on the surface colour, its content above the bottom inset. */
+@Composable
+private fun DecisionFooter(content: @Composable ColumnScope.() -> Unit) {
+    val line = MaterialTheme.colorScheme.outline
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .drawBehind { drawLine(line, Offset(0f, 0.5.dp.toPx()), Offset(size.width, 0.5.dp.toPx()), 1.dp.toPx()) }
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+        content = content,
+    )
 }
 
 @Composable
@@ -1953,108 +1965,449 @@ private fun KvCard(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/** A two-column card row: a faint label at the left and the value beside it, on one baseline. */
 @Composable
-private fun KvRow(label: String, value: String, mono: Boolean = false, wire: String = "") {
-    Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+private fun KvLine(label: String, first: Boolean = false, modifier: Modifier = Modifier, value: @Composable () -> Unit) {
+    if (!first) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+    Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         Text(
-            label, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.0.sp,
+            label, Modifier.width(104.dp).alignByBaseline(),
+            fontSize = 12.5.sp, lineHeight = 17.sp, color = StrazaTheme.faint,
+        )
+        Spacer(Modifier.width(10.dp))
+        Box(Modifier.weight(1f).alignByBaseline()) { value() }
+    }
+}
+
+/** A block header: the uppercase name, an optional count, an optional amber note, and an optional control at the right. */
+@Composable
+private fun BlockHeader(name: String, count: String? = null, note: String? = null, trailing: (@Composable () -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            name, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.1.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .clip(RoundedCornerShape(5.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .padding(horizontal = 7.dp, vertical = 2.5.dp),
         )
-        Text(
-            value, fontSize = if (mono) 14.sp else 14.5.sp, fontWeight = FontWeight.Medium,
-            fontFamily = if (mono) Mono else FontFamily.Default, color = MaterialTheme.colorScheme.onSurface,
-        )
-        // The wire spelling under the human one, so the row can be matched
-        // against the console, Slack and the audit record.
-        if (wire.isNotBlank()) {
-            Text(wire, fontSize = 12.5.sp, fontFamily = Mono, fontWeight = FontWeight.Medium, color = StrazaTheme.faint)
+        count?.let { Text(it, fontSize = 11.5.sp, lineHeight = 15.sp, fontFamily = Mono, color = StrazaTheme.faint) }
+        note?.let { Text(it, fontSize = 11.5.sp, lineHeight = 15.sp, fontFamily = Mono, color = StrazaTheme.status.expiredFg) }
+        if (trailing != null) {
+            Spacer(Modifier.weight(1f))
+            trailing()
         }
     }
 }
 
-@Composable
-private fun KvDivider() = HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(horizontal = 14.dp))
-
 /**
- * The REQUESTED BY row. A human subject reads "bob's agent, acting for bob". A
- * non-human subject keeps its plain name and gains a badge and a caption, worded
- * as on the server's approvals page. A server older than openapi 0.63.0 sends
- * no kind, and the row is then the plain name.
+ * The call's arguments: a table for a flat MCP call, the command for a shell
+ * call, the stored text for anything else, and a warning when none were sent.
+ * [id] keys the view and fold state, which is presentation only.
  */
 @Composable
-private fun RequesterKvRow(requester: String, kind: String) {
-    Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(
-            "REQUESTED BY", fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.0.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .clip(RoundedCornerShape(5.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .padding(horizontal = 7.dp, vertical = 2.5.dp),
-        )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(
-                DecidedAttribution.requesterValue(requester, kind),
-                fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface,
-            )
-            if (DecidedAttribution.isNhi(kind)) {
-                Surface(
-                    color = androidx.compose.ui.graphics.Color.Transparent,
-                    shape = RoundedCornerShape(6.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                ) {
+private fun ArgsBlock(id: String, kind: String, args: ArgsPreview?) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (args == null || args.preview.isBlank()) {
+            BlockHeader("ARGUMENTS", "0")
+            KvCard {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        "NON-HUMAN IDENTITY", fontSize = 9.sp, fontFamily = Mono, fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp, color = StrazaTheme.faint,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        "The server sent no arguments.",
+                        fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, color = StrazaTheme.status.expiredFg,
+                    )
+                    Text(
+                        "You cannot see what this call will do.",
+                        fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
+            return@Column
         }
-        if (DecidedAttribution.isNhi(kind)) {
+        val rows = remember(kind, args) { ArgsTable.of(kind, args) }
+        when {
+            kind == "shell.exec" -> {
+                BlockHeader("COMMAND", "${args.preview.encodeToByteArray().size} bytes")
+                KvCard {
+                    CutBanner(args)
+                    StoredText(args.preview, 13.sp, 20.sp)
+                }
+            }
+            rows != null -> {
+                var raw by rememberSaveable(id) { mutableStateOf(false) }
+                val cuts = rows.count { it.cut != null }
+                BlockHeader("ARGUMENTS", "${rows.size}", if (cuts > 0) "· $cuts cut" else null) { ViewSwitch(raw) { raw = it } }
+                KvCard {
+                    if (raw) {
+                        CutBanner(args)
+                        StoredText(args.preview, 12.sp, 18.5.sp)
+                    } else {
+                        ArgsTableView(id, rows)
+                    }
+                }
+            }
+            else -> {
+                BlockHeader("ARGUMENTS")
+                KvCard {
+                    CutBanner(args)
+                    StoredText(args.preview, 12.sp, 18.5.sp)
+                }
+            }
+        }
+    }
+}
+
+/** StoredText draws the preview in mono, wrapping, as the server sent it. */
+@Composable
+private fun StoredText(text: String, size: TextUnit, lineHeight: TextUnit) {
+    // The server redacts this text and writes hidden and direction characters
+    // as visible escapes, so it is drawn as sent and not filtered again here.
+    Text(
+        text,
+        fontFamily = Mono, fontSize = size, lineHeight = lineHeight, color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+    )
+}
+
+/** The amber note at the top of a cut preview's card, or nothing when the preview is whole. */
+@Composable
+private fun CutBanner(args: ArgsPreview) {
+    val note = DecisionWords.cutNote(args) ?: return
+    val amber = StrazaTheme.status.expiredFg
+    val line = MaterialTheme.colorScheme.outline
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(StrazaTheme.status.expiredBg)
+            .drawBehind {
+                val y = size.height - 0.5.dp.toPx()
+                drawLine(line, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
+            }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(Modifier.padding(top = 1.dp)) { PathIcon(WARN_PATH, grid = 15f, stroke = 1.3f, tint = amber, size = 15.dp) }
+        Text(note, fontSize = 13.sp, lineHeight = 18.sp, color = amber)
+    }
+}
+
+/** The Table and Raw choice for a flat call's arguments. The pill is drawn inside a 48dp touch row. */
+@Composable
+private fun ViewSwitch(raw: Boolean, onRaw: (Boolean) -> Unit) {
+    val plate = MaterialTheme.colorScheme.surfaceVariant
+    Row(
+        Modifier
+            .selectableGroup()
+            .drawBehind {
+                val h = 30.dp.toPx()
+                drawRoundRect(plate, Offset(0f, (size.height - h) / 2), Size(size.width, h), CornerRadius(8.dp.toPx()))
+            }
+            .padding(horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SwitchItem("Table", selected = !raw) { onRaw(false) }
+        SwitchItem("Raw", selected = raw) { onRaw(true) }
+    }
+}
+
+@Composable
+private fun SwitchItem(label: String, selected: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium,
+            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .clip(shape)
+                .then(
+                    if (selected) {
+                        Modifier
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+/**
+ * The flat call as two columns. The name column fits the widest name up to 44%
+ * of the card, so every row shares one dividing line.
+ */
+@Composable
+private fun ArgsTableView(id: String, rows: List<ArgRow>) {
+    val measurer = rememberTextMeasurer()
+    val nameStyle = TextStyle(fontFamily = Mono, fontSize = 12.sp, lineHeight = 18.sp)
+    val widest = remember(rows, measurer) { rows.maxOf { measurer.measure(it.name, nameStyle).size.width } }
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val nameWidth = minOf(with(density) { widest.toDp() } + 23.dp, maxWidth * 0.44f)
+        Column {
+            rows.forEachIndexed { i, row ->
+                if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                key(row.name) { ArgTableRow(id, row, nameWidth, nameStyle) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArgTableRow(id: String, row: ArgRow, nameWidth: Dp, nameStyle: TextStyle) {
+    val line = MaterialTheme.colorScheme.outline
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    Row(
+        Modifier.fillMaxWidth().drawBehind {
+            val x = nameWidth.toPx() - 0.5.dp.toPx()
+            drawLine(line, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+        },
+    ) {
+        Column(Modifier.width(nameWidth).alignByBaseline().padding(start = 12.dp, end = 11.dp, top = 7.dp, bottom = 7.dp)) {
             Text(
-                DecidedAttribution.nhiCaption(requester),
-                fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 17.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // A zero-width space after each underscore lets a long name break
+                // there. The semantics keep the name as sent.
+                row.name.replace("_", "_\u200B"),
+                style = nameStyle, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.clearAndSetSemantics { text = AnnotatedString(row.name) },
             )
+            if (row.cut != null) CutChip()
+        }
+        Column(Modifier.weight(1f).alignByBaseline().padding(start = 10.dp, end = 12.dp, top = 7.dp, bottom = 7.dp)) {
+            when {
+                row.cut != null -> CutValue(id, row, row.cut)
+                row.hidden -> HiddenPlate()
+                row.literal -> Text(row.value, fontSize = 12.5.sp, lineHeight = 18.sp, fontFamily = Mono, color = onSurface)
+                else -> {
+                    val lines = row.value.count { it == '\n' } + 1
+                    var open by rememberSaveable(id, row.name) { mutableStateOf(false) }
+                    var clipped by remember { mutableStateOf(false) }
+                    Text(
+                        // A tab is drawn as four spaces. Raw shows the text as sent.
+                        row.value.replace("\t", "    "), fontSize = 13.sp, lineHeight = 18.sp, color = onSurface,
+                        maxLines = when {
+                            open -> Int.MAX_VALUE
+                            lines > 1 -> FOLDED_LINES
+                            row.value.length > ArgsTable.LONG_VALUE_CHARS -> 2
+                            else -> Int.MAX_VALUE
+                        },
+                        overflow = if (lines > 1) TextOverflow.Clip else TextOverflow.Ellipsis,
+                        // Only the folded layout says whether the control is needed.
+                        onTextLayout = { if (!open) clipped = it.hasVisualOverflow },
+                    )
+                    if (open || clipped) {
+                        FoldControl(
+                            when {
+                                open -> "Show less"
+                                lines > FOLDED_LINES -> "Show all $lines lines"
+                                else -> "Show all · ${row.value.encodeToByteArray().size} bytes"
+                            },
+                        ) { open = !open }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** FOLDED_LINES is how many lines a folded value with line breaks shows. */
+private const val FOLDED_LINES = 6
+
+/** CUT_FOLDED_LINES is how many lines the head and the tail of a folded cut value each show. */
+private const val CUT_FOLDED_LINES = 3
+
+/** FoldControl is the link under a value that opens or folds it. */
+@Composable
+private fun FoldControl(label: String, onClick: () -> Unit) {
+    Text(
+        label,
+        fontSize = 12.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier
+            .padding(top = 2.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 4.dp),
+    )
+}
+
+/** CutValue draws a value the server cut: its head, a band with the bytes left out, and its tail, each folded until opened. */
+@Composable
+private fun CutValue(id: String, row: ArgRow, cut: ArgRow.Cut) {
+    var open by rememberSaveable(id, row.name) { mutableStateOf(false) }
+    var headClipped by remember { mutableStateOf(false) }
+    var tailClipped by remember { mutableStateOf(false) }
+    val head = row.value.substring(0, cut.mark.first)
+    val tail = row.value.substring(cut.mark.last + 1)
+    if (head.isNotEmpty()) CutPart(head, open) { headClipped = it }
+    CutBand(cut.bytes)
+    if (tail.isNotEmpty()) CutPart(tail, open) { tailClipped = it }
+    if (open || headClipped || tailClipped) {
+        FoldControl(if (open) "Show less" else "Show all received text") { open = !open }
+    }
+}
+
+/** CutPart draws the head or the tail of a cut value, and reports whether its folded layout overflows. */
+@Composable
+private fun CutPart(text: String, open: Boolean, onClipped: (Boolean) -> Unit) {
+    Text(
+        // A tab is drawn as four spaces, as in a whole value.
+        text.replace("\t", "    "), fontSize = 13.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface,
+        maxLines = if (open) Int.MAX_VALUE else CUT_FOLDED_LINES, overflow = TextOverflow.Ellipsis,
+        onTextLayout = { if (!open) onClipped(it.hasVisualOverflow) },
+    )
+}
+
+/** CutBand is the amber band across the cell where the server cut a value, with the count of bytes left out. */
+@Composable
+private fun CutBand(bytes: Long) {
+    val amber = StrazaTheme.status.expiredFg
+    val edge = amber.copy(alpha = 0.55f)
+    Row(
+        Modifier
+            .padding(vertical = 7.dp)
+            // The band covers the cell's padding too: 10dp at the start, 12dp at the end.
+            .layout { measurable, constraints ->
+                val start = 10.dp.roundToPx()
+                val extra = start + 12.dp.roundToPx()
+                val placeable = measurable.measure(constraints.offset(horizontal = extra))
+                layout((placeable.width - extra).coerceAtLeast(0), placeable.height) { placeable.place(-start, 0) }
+            }
+            .fillMaxWidth()
+            .background(StrazaTheme.status.expiredBg)
+            .drawBehind {
+                val w = 1.dp.toPx()
+                val dash = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx()))
+                for (y in listOf(w / 2, size.height - w / 2)) {
+                    drawLine(edge, Offset(0f, y), Offset(size.width, y), w, pathEffect = dash)
+                }
+            }
+            .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        PathIcon(WARN_PATH, grid = 15f, stroke = 1.3f, tint = amber, size = 14.dp)
+        Text(DecisionWords.notShown(bytes), fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, color = amber)
+    }
+}
+
+/** CutChip is the amber tag under the name of a value the server cut. */
+@Composable
+private fun CutChip() {
+    val amber = StrazaTheme.status.expiredFg
+    val shape = RoundedCornerShape(5.dp)
+    Text(
+        "CUT",
+        fontSize = 9.5.sp, lineHeight = 15.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp, color = amber,
+        modifier = Modifier
+            .padding(top = 5.dp)
+            .background(StrazaTheme.status.expiredBg, shape)
+            .border(1.dp, amber.copy(alpha = 0.5f), shape)
+            .padding(horizontal = 5.dp),
+    )
+}
+
+/** The plate that stands in for a value the server redacted. */
+@Composable
+private fun HiddenPlate() {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        PathIcon(LOCK_PATH, grid = 12f, stroke = 1.3f, tint = muted, size = 12.dp)
+        Text("hidden by server", fontSize = 12.sp, lineHeight = 16.sp, color = muted)
+    }
+}
+
+/** The agent's stated reason under a header that says it is not verified, or a faint line when it gave none. */
+@Composable
+private fun AgentReason(text: String) {
+    if (text.isBlank()) {
+        Text("The agent gave no reason.", fontSize = 12.sp, lineHeight = 16.sp, color = StrazaTheme.faint)
+        return
+    }
+    val line = MaterialTheme.colorScheme.outlineVariant
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        BlockHeader("AGENT'S REASON · NOT VERIFIED")
+        Text(
+            text,
+            fontSize = 13.5.sp, lineHeight = 19.sp, color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    val x = 1.dp.toPx()
+                    drawLine(line, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+                }
+                .padding(start = 11.dp),
+        )
+    }
+}
+
+/**
+ * The fold for the rows a person rarely needs. [rows] are label, value and
+ * whether the value is mono. Nothing is drawn when there are none.
+ */
+@Composable
+private fun DetailsFold(id: String, rows: List<Triple<String, String, Boolean>>) {
+    if (rows.isEmpty()) return
+    var open by rememberSaveable(id) { mutableStateOf(false) }
+    val turn by animateFloatAsState(if (open) 90f else 0f)
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            Modifier
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button) { open = !open }
+                .semantics { stateDescription = if (open) "expanded" else "collapsed" }
+                .padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(Modifier.rotate(turn)) { PathIcon(CHEVRON_RIGHT_PATH, grid = 10f, stroke = 1.6f, tint = muted, size = 10.dp) }
+            Text(if (open) "Hide details" else "Policy rule, session, deployment, fingerprint", fontSize = 12.5.sp, color = muted)
+        }
+        if (open) KvRows(rows)
+    }
+}
+
+/** KvRows draws [rows] (label, value, whether the value is mono) as one card of [KvLine] rows, or nothing when empty. */
+@Composable
+private fun KvRows(rows: List<Triple<String, String, Boolean>>) {
+    if (rows.isEmpty()) return
+    KvCard {
+        rows.forEachIndexed { i, (label, value, mono) ->
+            KvLine(label, first = i == 0) {
+                Text(
+                    value,
+                    fontSize = if (mono) 12.5.sp else 13.5.sp, lineHeight = 18.sp,
+                    fontFamily = if (mono) Mono else FontFamily.Default,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
         }
     }
 }
 
 /**
- * The optional decider reason: a labelled action that opens a text field. The
- * counter counts bytes, because the cap in [ReasonValidation] is in bytes and a
- * character count would be wrong for non-ASCII text.
+ * The optional decider reason. The counter counts bytes, because the cap in
+ * [ReasonValidation] is in bytes and a character count would be wrong for
+ * non-ASCII text.
  */
 @Composable
-private fun AddReasonSection(open: Boolean, draft: String, onOpen: () -> Unit, onDraft: (String) -> Unit) {
-    if (!open) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onOpen)
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-        ) {
-            Text("+", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-            Text(
-                "Add a reason",
-                fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Text(
-                "(optional)",
-                fontSize = 13.5.sp, fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        return
-    }
+private fun ReasonField(draft: String, onDraft: (String) -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val bytes = ReasonValidation.utf8ByteLength(draft)
@@ -2093,100 +2446,6 @@ private fun AddReasonSection(open: Boolean, draft: String, onOpen: () -> Unit, o
 /** The draft size, in bytes, at which the counter appears. */
 private const val REASON_COUNTER_AT = 400
 
-/**
- * The agent's stated reason, framed as an unverified claim: a dashed border and
- * no semantic colour, which is reserved for outcomes.
- */
-@Composable
-private fun UnverifiedClaim(text: String) {
-    val edge = MaterialTheme.colorScheme.outlineVariant
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .drawBehind {
-                drawRoundRect(
-                    edge, style = Stroke(width = 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))),
-                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
-                )
-            }
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("The requester's stated reason", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.weight(1f))
-            Surface(color = Color.Transparent, shape = RoundedCornerShape(6.dp), border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)) {
-                Text("UNVERIFIED", fontSize = 9.sp, fontFamily = Mono, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp, color = StrazaTheme.faint, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
-            }
-        }
-        Text("\"$text\"", fontSize = 13.5.sp, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-/**
- * The server's redacted render of the call, shown verbatim: display safety is
- * the server's job and the app does not redact again. Wide lines scroll and do
- * not wrap. Previews longer than 12 lines collapse.
- */
-@Composable
-private fun ParamsBlock(args: ArgsPreview) {
-    val preview = args.preview
-    if (preview.isBlank()) return
-    val total = preview.count { it == '\n' } + 1
-    val collapsible = total > 12
-    var expanded by rememberSaveable(args.preview) { mutableStateOf(false) }
-    Surface(
-        // The screen background, darker than the card: an inset well for code.
-        color = MaterialTheme.colorScheme.background,
-        shape = RoundedCornerShape(12.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column {
-            val shown = if (collapsible && !expanded) preview.lineSequence().take(12).joinToString("\n") else preview
-            Text(
-                shown,
-                fontFamily = Mono, fontSize = 12.5.sp, lineHeight = 18.sp, softWrap = false,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(13.dp),
-            )
-            if (collapsible) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                Text(
-                    if (expanded) "▴  Show less" else "▾  Show all ($total lines)",
-                    fontSize = 13.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 13.dp, vertical = 9.dp),
-                )
-            }
-        }
-    }
-}
-
-/**
- * The captions beneath the call render and the claim: what the hash binds
- * (keyed on `binding_scope`) and the truncation footnote.
- */
-@Composable
-private fun ArgsMeta(args: ArgsPreview) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
-            Text("ⓘ", fontSize = 13.sp, color = StrazaTheme.faint)
-            Text(
-                ArgsPreviewText.honestyLine(args.bindingScope, args.hashPrefix),
-                fontSize = 13.sp, fontWeight = FontWeight.Medium, color = StrazaTheme.faint, lineHeight = 17.sp,
-            )
-        }
-        if (args.truncated) {
-            Text(
-                ArgsPreviewText.truncationFootnote(args.bytes),
-                fontSize = 13.sp, fontStyle = FontStyle.Italic, color = StrazaTheme.faint, lineHeight = 17.sp,
-            )
-        }
-    }
-}
-
 // Small helpers
 
 private fun label(state: ResolvedState): String = when (state) {
@@ -2194,51 +2453,6 @@ private fun label(state: ResolvedState): String = when (state) {
     ResolvedState.DENIED -> "Denied"
     ResolvedState.EXPIRED -> "Expired"
     ResolvedState.UNKNOWN -> "Resolved"
-}
-
-/**
- * The colour of a derived activity outcome: green for the approved family, red
- * for a denial, amber for a timeout. An unused approval is neutral slate, since
- * it is neither a failure nor a warning.
- */
-@Composable
-private fun outcomeColor(o: ActivityOutcome): Color = when (o) {
-    ActivityOutcome.APPROVED, ActivityOutcome.USED, ActivityOutcome.GRANT_ACTIVE,
-    ActivityOutcome.RAN_ONCE, ActivityOutcome.RUN_PENDING -> StrazaTheme.status.approvedFg
-    ActivityOutcome.DENIED -> StrazaTheme.status.deniedFg
-    ActivityOutcome.EXPIRED -> StrazaTheme.status.expiredFg
-    ActivityOutcome.UNUSED, ActivityOutcome.NOT_RUN, ActivityOutcome.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
-}
-
-private fun outcomeLabel(o: ActivityOutcome): String = when (o) {
-    ActivityOutcome.APPROVED -> "Approved"
-    ActivityOutcome.USED -> "Approved · used"
-    ActivityOutcome.GRANT_ACTIVE -> "Approved · grant active"
-    ActivityOutcome.UNUSED -> "Approved · unused"
-    ActivityOutcome.RAN_ONCE -> "Approved · ran once"
-    ActivityOutcome.RUN_PENDING -> "Approved · not run yet"
-    ActivityOutcome.NOT_RUN -> "Approved · not run"
-    ActivityOutcome.DENIED -> "Denied"
-    ActivityOutcome.EXPIRED -> "Expired"
-    ActivityOutcome.UNKNOWN -> "Resolved"
-}
-
-/**
- * Whether the timeline node is filled. Filled is a settled human decision; a
- * hollow ring is in progress or nothing happened.
- */
-private fun outcomeFilled(o: ActivityOutcome): Boolean = when (o) {
-    ActivityOutcome.USED, ActivityOutcome.RAN_ONCE, ActivityOutcome.APPROVED, ActivityOutcome.DENIED -> true
-    else -> false
-}
-
-/** The status glyph that fits a derived outcome. */
-private fun outcomeGlyphState(o: ActivityOutcome): ResolvedState = when (o) {
-    ActivityOutcome.APPROVED, ActivityOutcome.USED, ActivityOutcome.GRANT_ACTIVE,
-    ActivityOutcome.RAN_ONCE, ActivityOutcome.RUN_PENDING -> ResolvedState.APPROVED
-    ActivityOutcome.DENIED -> ResolvedState.DENIED
-    ActivityOutcome.EXPIRED -> ResolvedState.EXPIRED
-    ActivityOutcome.UNUSED, ActivityOutcome.NOT_RUN, ActivityOutcome.UNKNOWN -> ResolvedState.UNKNOWN
 }
 
 /**
@@ -2290,8 +2504,8 @@ private fun PushOptInScreen(facts: PushSettingsUi, actions: AppActions) {
         Text(
             "Push tells this phone the moment a request needs your decision. " +
                 "It never carries the request itself, only that one is waiting.\n\n" +
-                "Pick who delivers it. You can change this any time under " +
-                "Push service; if a request times out undecided, the server " +
+                "Pick who delivers it. You can change this any time in Settings, " +
+                "under Push service; if a request times out undecided, the server " +
                 "denies it either way.",
             fontSize = 13.5.sp, lineHeight = 19.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2361,41 +2575,13 @@ private fun NotificationSettingsScreen(
                 fontSize = 21.sp, fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            Text(
-                "Who delivers push to this phone, and whether anyone does. The app always " +
-                    "checks while it is open; push makes it instant, including in the " +
-                    "background. If a request times out undecided, the server denies it. " +
-                    "Nothing is ever approved by silence.",
-                fontSize = 13.sp, lineHeight = 18.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
 
             val pushOn = settings.consent == PushConsent.GRANTED
             PushMasterSwitch(pushOn, onToggle = actions::setPushEnabled)
 
-            if (settings.postureNote != null) {
-                Text(
-                    settings.postureNote,
-                    fontSize = 13.sp, lineHeight = 17.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            if (pushOn && settings.transportPickerAvailable) TransportPicker(settings, actions)
 
-            if (!pushOn) {
-                // Push is off by the user's choice: one card, no picker, no status.
-                StatusCard(
-                    title = "Push is off",
-                    body = "New requests appear only while the app is open. Any push " +
-                        "route this phone had registered is removed. If a request " +
-                        "times out undecided, the server denies it.",
-                )
-                VersionFooter(versionLabel)
-                return@Column
-            }
-
-            if (settings.transportPickerAvailable) TransportPicker(settings, actions)
-
-            PushStatusBlock(settings, state.nowEpochSeconds)
+            PushStatusCard(PushCard.of(settings, state.nowEpochSeconds), actions)
 
             VersionFooter(versionLabel)
         }
@@ -2418,27 +2604,18 @@ private fun PushMasterSwitch(checked: Boolean, onToggle: (Boolean) -> Unit) {
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                "Push notifications",
-                fontSize = 14.5.sp, fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                if (checked) "This phone is alerted when a request needs you."
-                else "Off. The app finds new requests only while it is open.",
-                fontSize = 13.sp, lineHeight = 17.5.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+        Text(
+            "Push notifications",
+            Modifier.weight(1f),
+            fontSize = 14.5.sp, fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
         Switch(checked = checked, onCheckedChange = onToggle)
     }
 }
 
 /** The polling row's subtitle, shared by the first-start ask and the settings screen. */
-private const val POLL_ONLY_SUBTITLE =
-    "No push provider at all. New requests appear only while the app is open, " +
-        "and nothing about this phone is registered anywhere."
+private const val POLL_ONLY_SUBTITLE = "No push. Checks only while the app is open."
 
 /**
  * The provider rows, shared by the first-start ask (local selection, committed
@@ -2462,13 +2639,9 @@ private fun ProviderRows(
             // An unavailable lane stays visible, greyed and unselectable,
             // and its subtitle carries the reason.
             subtitle = when (settings.fcm) {
-                FcmStatus.READY ->
-                    "Delivered through Google Play services (FCM)."
-                FcmStatus.NO_PLAY_SERVICES ->
-                    "Google Play services is not available on this phone."
-                FcmStatus.NO_FIREBASE_CONFIG ->
-                    "This build carries no Firebase configuration, so Google push " +
-                        "cannot register. Use UnifiedPush or polling below."
+                FcmStatus.READY -> "Through Google Play services."
+                FcmStatus.NO_PLAY_SERVICES -> "Google Play services is missing on this phone."
+                FcmStatus.NO_FIREBASE_CONFIG -> "This build has no Firebase setup."
                 // Not reachable: the row is hidden on a build without FCM.
                 FcmStatus.NOT_IN_BUILD -> null
             },
@@ -2480,9 +2653,9 @@ private fun ProviderRows(
     TransportRow(
         title = "UnifiedPush",
         subtitle = if (settings.distributors.isEmpty()) {
-            "Self-hosted push through a distributor app such as ntfy. None is installed yet."
+            "Through an app such as ntfy. None installed."
         } else {
-            "Self-hosted push through a distributor app on this phone."
+            "Through your distributor app."
         },
         selected = selectedPref == PushTransportPref.UNIFIEDPUSH,
         onClick = { onSelect(PushTransportPref.UNIFIEDPUSH) },
@@ -2497,8 +2670,7 @@ private fun ProviderRows(
 
 /**
  * The Android provider picker plus the distributor chooser. iOS passes
- * `transportPickerAvailable = false` and shows the switch, posture and status
- * only.
+ * `transportPickerAvailable = false` and shows the switch and status only.
  */
 @Composable
 private fun TransportPicker(settings: PushSettingsUi, actions: AppActions) {
@@ -2507,6 +2679,11 @@ private fun TransportPicker(settings: PushSettingsUi, actions: AppActions) {
             modifier = Modifier.selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Text(
+                "DELIVERED BY",
+                fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.2.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             ProviderRows(
                 settings,
                 selectedPref = settings.pref,
@@ -2550,12 +2727,9 @@ private fun autoSubtitle(settings: PushSettingsUi): String = when {
     // fcmAvailable implies "in the build" (FcmStatus.usable), so a play build
     // with no Firebase configuration falls through and does not promise
     // Google push.
-    settings.fcmAvailable ->
-        "Best available on this phone: Google push now, UnifiedPush if you remove Play services."
-    settings.distributors.isNotEmpty() ->
-        "Best available on this phone: UnifiedPush through your installed distributor."
-    else ->
-        "Best available on this phone. With no push app installed, that is polling."
+    settings.fcmAvailable -> "Google push on this phone."
+    settings.distributors.isNotEmpty() -> "UnifiedPush through your distributor app."
+    else -> "Polling, since no push app is installed."
 }
 
 /** A radio-style option row. An amber border marks the selection. */
@@ -2623,100 +2797,103 @@ private fun DistributorSuggestion(actions: AppActions) {
     }
 }
 
-/** Registration state and last delivery: whether push can reach this phone. */
+/** PushStatusCard draws [card] as one card of rows, the Deployments row and the footer line. */
 @Composable
-private fun PushStatusBlock(settings: PushSettingsUi, nowEpochSeconds: Long) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            "STATUS",
-            fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.2.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        when (val s = settings.status) {
-            is PushRouteStatus.Registered -> StatusCard(
-                title = "Push is registered",
-                // Keyed on the route's kind, not the resolved transport: iOS
-                // has an APNs route and no transport picker. The exception is
-                // the Android transient where a route still stands after the
-                // resolution fell to polling and its teardown is in flight.
-                body = if (settings.transportPickerAvailable && settings.effective == PushTransport.POLL_ONLY) {
-                    "A route is still registered; it will be removed."
-                } else {
-                    when (s.route.kind) {
-                        PushKind.UNIFIEDPUSH -> "Push reaches this phone through ${hostOf(s.route.tokenOrEndpoint)}."
-                        PushKind.FCM -> "Push reaches this phone through Google push."
-                        PushKind.APNS -> "Push reaches this phone through Apple push."
-                        PushKind.WEBPUSH -> "Push reaches this phone through web push."
-                    }
-                },
-            )
-            is PushRouteStatus.Rejected -> StatusCard(
-                title = "The server refused this push endpoint",
-                body = "\"${s.serverMessage}\"\n\nAsk your admin to allowlist this push host on " +
-                    "the server (approval.push.allowedPushHosts). Until then the app still " +
-                    "works: it checks for approvals whenever it is open.",
-                emphasized = true,
-            )
-            is PushRouteStatus.Unreached -> StatusCard(
-                title = "Push is not registered yet",
-                body = "${s.why}. Registration retries the next time the app opens.",
-            )
-            is PushRouteStatus.Unavailable -> StatusCard(
-                title = "Push cannot reach this phone",
-                body = "${s.why}.\n\nDeciding still works normally: the app checks for waiting " +
-                    "approvals every few seconds while it is open, and the server denies " +
-                    "anything that times out undecided. Nothing is ever approved by silence. " +
-                    "To be alerted in the background, pick UnifiedPush above.",
-                emphasized = true,
-            )
-            PushRouteStatus.None -> StatusCard(
-                title = if (settings.effective == PushTransport.POLL_ONLY) "Polling" else "No push route yet",
-                body = if (settings.effective == PushTransport.POLL_ONLY) {
-                    "The app checks for waiting approvals every few seconds while it is open."
-                } else {
-                    "A route registers automatically once the transport is ready."
-                },
+private fun PushStatusCard(card: PushCard, actions: AppActions) {
+    KvCard {
+        card.rows.forEachIndexed { i, row ->
+            KvLine(row.label, first = i == 0) {
+                val color = toneColor(row.tone)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    if (i == 0 && row.tone != PushCard.Tone.PLAIN) Box(Modifier.size(7.dp).background(color, CircleShape))
+                    Text(row.value, fontSize = 13.5.sp, lineHeight = 18.sp, color = color)
+                }
+            }
+        }
+        card.deployments?.let { DeploymentsLine(it, actions) }
+        card.footer?.let {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Text(
+                it, Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                fontSize = 12.5.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Text(
-            RelativeTime.label(settings.lastDeliveryEpochSeconds, nowEpochSeconds)
-                ?.let { "Last push received: $it" }
-                ?: "No push has been received on this phone yet.",
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
+/**
+ * DeploymentsLine shows the paired count and, in amber, how many could not be
+ * reached. Only then does a tap list those, each with an Open that switches to
+ * it, except the open one, which reads "open now".
+ */
 @Composable
-private fun StatusCard(title: String, body: String, emphasized: Boolean = false) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(12.dp),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (emphasized) StrazaTheme.status.deniedFg else MaterialTheme.colorScheme.outline,
-        ),
-        modifier = Modifier.fillMaxWidth(),
+private fun DeploymentsLine(d: PushCard.Deployments, actions: AppActions) {
+    var open by remember { mutableStateOf(false) }
+    val missed = d.notReached
+    val amber = StrazaTheme.status.expiredFg
+    val line = MaterialTheme.colorScheme.outline
+    KvLine(
+        "Deployments",
+        modifier = if (missed.isEmpty()) Modifier else Modifier
+            .clickable(role = Role.Button) { open = !open }
+            .semantics { stateDescription = if (open) "expanded" else "collapsed" },
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                title,
-                fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
-                color = if (emphasized) StrazaTheme.status.deniedFg else MaterialTheme.colorScheme.onSurface,
+                buildAnnotatedString {
+                    append("${d.paired} paired")
+                    if (missed.isNotEmpty()) withStyle(SpanStyle(color = amber)) { append(" · ${missed.size} not reached") }
+                },
+                Modifier.weight(1f),
+                fontSize = 13.5.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface,
             )
-            Text(
-                body,
-                fontSize = 13.sp, lineHeight = 17.5.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
-            )
+            if (missed.isNotEmpty()) {
+                Box(Modifier.rotate(if (open) 90f else 0f)) {
+                    PathIcon(CHEVRON_RIGHT_PATH, grid = 10f, stroke = 1.6f, tint = MaterialTheme.colorScheme.onSurfaceVariant, size = 10.dp)
+                }
+            }
         }
+    }
+    if (!open || missed.isEmpty()) return
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+        missed.forEach { item ->
+            val deployment = item.deployment
+            HorizontalDivider(color = line)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 22.dp, end = 4.dp)
+                    .then(if (item.isOpen) Modifier.clearAndSetSemantics { contentDescription = "${deployment.name}, open now" } else Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                Box(Modifier.size(7.dp).background(amber, CircleShape))
+                Text(
+                    deployment.name, Modifier.weight(1f),
+                    fontSize = 13.5.sp, lineHeight = 18.sp, color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (item.isOpen) {
+                    Text("open now", Modifier.padding(horizontal = 8.dp), fontSize = 12.5.sp, color = StrazaTheme.faint)
+                } else {
+                    TextButton(
+                        onClick = { actions.switchDeployment(deployment.projectId) },
+                        modifier = Modifier.semantics { contentDescription = "Open ${deployment.name}" },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                    ) { Text("Open", fontSize = 12.5.sp, fontWeight = FontWeight.Medium) }
+                }
+            }
+        }
+        HorizontalDivider(color = line)
+        Text(
+            "The app could not contact these servers.",
+            Modifier.padding(start = 22.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
+            fontSize = 12.sp, lineHeight = 16.sp, color = StrazaTheme.faint,
+        )
     }
 }
 
-/** The endpoint's host, for display. The full URL is long and mostly secret-shaped. */
-private fun hostOf(endpoint: String): String =
-    endpoint.substringAfter("://", endpoint).substringBefore("/").ifEmpty { "your distributor" }
+@Composable
+private fun toneColor(tone: PushCard.Tone): Color = when (tone) {
+    PushCard.Tone.PLAIN -> MaterialTheme.colorScheme.onSurface
+    PushCard.Tone.GOOD -> StrazaTheme.status.approvedFg
+    PushCard.Tone.WARN -> StrazaTheme.status.expiredFg
+    PushCard.Tone.BAD -> StrazaTheme.status.deniedFg
+}

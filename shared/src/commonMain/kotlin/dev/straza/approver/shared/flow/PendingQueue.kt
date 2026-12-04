@@ -18,6 +18,9 @@ data class PendingQueue(
 ) {
     val isEmpty: Boolean get() = blocking.isEmpty() && tickets.isEmpty()
 
+    /** count is every decidable request, the number on the To decide tab. */
+    val count: Int get() = blocking.size + tickets.size
+
     companion object {
         /**
          * Splits a `scope=decidable` list by class. [PendingRequest.isTicket]

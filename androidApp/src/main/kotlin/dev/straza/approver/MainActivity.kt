@@ -127,6 +127,12 @@ class MainActivity : FragmentActivity() {
         PushBridge.controller = controller
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Every launch ends in a resume, so this covers app start too.
+        ActivityExport.sweep(this)
+    }
+
     override fun onStop() {
         // Drop the live reference first: once backgrounded, a push must take
         // the notification path.

@@ -18,9 +18,9 @@
 	<string>APPL</string>
 	<!-- Keep in step with versionName and versionCode in androidApp/build.gradle.kts. -->
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.27</string>
+	<string>0.1.30</string>
 	<key>CFBundleVersion</key>
-	<string>28</string>
+	<string>38</string>
 	<!-- The asset-catalog compiler also injects this. A build without it is
 	     rejected at upload (ITMS-90713). -->
 	<key>CFBundleIconName</key>

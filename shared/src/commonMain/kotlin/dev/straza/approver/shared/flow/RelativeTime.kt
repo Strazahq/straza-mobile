@@ -13,10 +13,10 @@ object RelativeTime {
         if (thenEpochSeconds == null) return null
         val delta = nowEpochSeconds - thenEpochSeconds
 
-        // Server slightly ahead of the phone, or this instant.
-        if (delta < JUST_NOW_SECONDS) return "just now"
-
+        // Server slightly ahead of the phone, or inside the first minute.
         val minutes = delta / 60
+        if (minutes < 1) return "just now"
+
         if (minutes < 60) return "${minutes}m ago"
 
         val hours = delta / 3600
@@ -26,6 +26,4 @@ object RelativeTime {
         if (days == 1L) return "yesterday"
         return "${days}d ago"
     }
-
-    private const val JUST_NOW_SECONDS = 45L
 }

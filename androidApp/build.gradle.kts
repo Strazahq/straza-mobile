@@ -40,8 +40,8 @@ android {
 
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 28
-        versionName = "0.1.27"
+        versionCode = 38
+        versionName = "0.1.30"
     }
 
     signingConfigs {
